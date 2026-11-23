@@ -39,6 +39,10 @@ class LoginSpec:
     # Host suffixes the embedded sign-in browser may navigate its top frame
     # to. Shared identity-provider hosts live in webview/login_window.py.
     hosts: tuple[str, ...]
+    # Keep the external browser's profile between sign-ins (only this
+    # provider's cookies are cleared), so a repeat sign-in is a click or two
+    # instead of a full identity-provider login. Off: a throwaway profile.
+    keep_browser_profile: bool = False
 
 
 @dataclass(frozen=True)
@@ -205,6 +209,7 @@ _DECLARED_SPECS: tuple[ProviderSpec, ...] = (
             window_title="Sign in to Claude Console",
             prompt_name="Claude Console",
             hosts=("claude.com", "anthropic.com"),
+            keep_browser_profile=True,
         ),
         cookies=CookieSpec(
             domain=".platform.claude.com",

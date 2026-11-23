@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -284,3 +285,139 @@ def test_console_session_cookies_make_a_claude_api_session_ready():
     assert _claude_api_worker_ready(v3)
     assert _claude_api_worker_ready(key)
     assert not _claude_api_worker_ready(only_light)
+
+
+def _cookie_db(path: Path, hosts: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("CREATE TABLE cookies (host_key TEXT, name TEXT)")
+        connection.executemany(
+            "INSERT INTO cookies VALUES (?, 'c')", [(host,) for host in hosts]
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _hosts(path: Path) -> set[str]:
+    connection = sqlite3.connect(path)
+    try:
+        return {row[0] for row in connection.execute("SELECT host_key FROM cookies")}
+    finally:
+        connection.close()
+
+
+def test_clear_provider_cookies_keeps_other_domains(tmp_path):
+    network = tmp_path / "Default" / "Network" / "Cookies"
+    legacy = tmp_path / "Default" / "Cookies"
+    hosts = [
+        "platform.claude.com",
+        ".platform.claude.com",
+        ".claude.com",
+        ".google.com",
+        "accounts.google.com",
+        ".claude.ai",
+    ]
+    _cookie_db(network, hosts)
+    _cookie_db(legacy, hosts)
+
+    removed = external_login._clear_provider_cookies(tmp_path, "claude_api")
+
+    assert removed == 6
+    for path in (network, legacy):
+        assert _hosts(path) == {".google.com", "accounts.google.com", ".claude.ai"}
+
+
+def test_clear_provider_cookies_without_a_database_is_a_no_op(tmp_path):
+    assert external_login._clear_provider_cookies(tmp_path, "claude_api") == 0
+
+
+def _run_worker(monkeypatch, tmp_path, provider, account_id, launches):
+    app_data = tmp_path / "app-data"
+    worker = ExternalLoginWorker(provider, "https://example.test/login", account_id)
+    monkeypatch.setattr(external_login, "app_data_dir", lambda: app_data)
+    monkeypatch.setattr(
+        external_login, "find_supported_browser", lambda browser_id: Path("chrome.exe")
+    )
+    monkeypatch.setattr(external_login, "_reserve_local_port", lambda: 43123)
+
+    def fake_popen(command, **kwargs):
+        profile = next(
+            part.split("=", 1)[1]
+            for part in command
+            if part.startswith("--user-data-dir=")
+        )
+        launches.append(Path(profile))
+        return object()
+
+    monkeypatch.setattr(external_login.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(worker, "_poll_for_session", lambda: None)
+    monkeypatch.setattr(worker, "_close_browser", lambda: None)
+    worker.run()
+    return app_data / "browser-signin"
+
+
+def test_claude_api_reuses_one_kept_profile_across_sign_ins(monkeypatch, tmp_path):
+    launches: list[Path] = []
+    root = _run_worker(monkeypatch, tmp_path, "claude_api", "claude_api-1", launches)
+    _run_worker(monkeypatch, tmp_path, "claude_api", "claude_api-1", launches)
+
+    assert launches[0] == launches[1] == root / "kept-claude_api-1-chrome"
+    assert launches[0].is_dir()
+
+
+def test_kept_profile_cookies_are_cleared_before_launch_and_after(
+    monkeypatch, tmp_path
+):
+    launches: list[Path] = []
+    root = _run_worker(monkeypatch, tmp_path, "claude_api", "claude_api", launches)
+    db = root / "kept-claude_api-chrome" / "Default" / "Network" / "Cookies"
+    _cookie_db(db, [".platform.claude.com", ".google.com"])
+
+    _run_worker(monkeypatch, tmp_path, "claude_api", "claude_api", launches)
+
+    assert _hosts(db) == {".google.com"}
+
+
+def test_claude_still_uses_a_temporary_profile_removed_after(monkeypatch, tmp_path):
+    launches: list[Path] = []
+    root = _run_worker(monkeypatch, tmp_path, "claude", "claude", launches)
+
+    assert launches[0].parent == root
+    assert not launches[0].name.startswith("kept-")
+    assert not launches[0].exists()
+
+
+def test_unreadable_cookie_database_falls_back_to_a_temporary_profile(
+    monkeypatch, tmp_path
+):
+    launches: list[Path] = []
+    root = _run_worker(monkeypatch, tmp_path, "claude_api", "claude_api", launches)
+    kept = root / "kept-claude_api-chrome"
+    garbage = kept / "Default" / "Network" / "Cookies"
+    garbage.parent.mkdir(parents=True)
+    garbage.write_bytes(b"this is not a sqlite database" * 20)
+
+    _run_worker(monkeypatch, tmp_path, "claude_api", "claude_api", launches)
+
+    assert launches[1] != kept
+    assert not launches[1].name.startswith("kept-")
+    assert not launches[1].exists()
+    assert kept.exists()
+
+
+def test_remove_kept_profiles_leaves_other_accounts(monkeypatch, tmp_path):
+    app_data = tmp_path / "app-data"
+    root = app_data / "browser-signin"
+    mine = root / "kept-claude_api-chrome"
+    other = root / "kept-claude_api-1a2b3c4d-chrome"
+    mine.mkdir(parents=True)
+    other.mkdir()
+    monkeypatch.setattr(external_login, "app_data_dir", lambda: app_data)
+    monkeypatch.setattr(external_login, "_browser_candidates", lambda: [])
+
+    external_login.remove_kept_profiles("claude_api")
+
+    assert not mine.exists()
+    assert other.exists()

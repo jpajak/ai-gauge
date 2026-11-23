@@ -95,6 +95,7 @@ from .providers.antigravity import (
 )
 from .startup import set_start_at_login
 from .webview.cookies import clear_browser_session  # lazy inside; no WebEngine at import
+from .webview.external_login import remove_kept_profiles
 
 log = logging.getLogger("aigauge.settings_dialog")
 
@@ -2149,6 +2150,7 @@ class SettingsDialog(QDialog):
                     account_id,
                 )
                 self.browser_session_clear_errors.append((account_id, str(exc)))
+            remove_kept_profiles(account_id)
         username = self.gh_username.text().strip()
         config.copilot.username = username or None
         billing_org = self.gh_billing_org.text().strip()

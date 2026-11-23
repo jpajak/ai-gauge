@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -108,6 +110,71 @@ def _browser_profile_root(browser: Path) -> Path:
     return app_data_dir() / "browser-signin"
 
 
+def _safe_name(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", value)
+
+
+def _kept_profile_dir(root: Path, account_id: str, browser: Path) -> Path:
+    """Per account and browser: one Chromium browser's profile can break in another."""
+    return root / f"kept-{_safe_name(account_id)}-{_safe_name(browser.stem)}"
+
+
+_COOKIE_DB_PATHS = (Path("Default/Network/Cookies"), Path("Default/Cookies"))
+# Generated account ids end in "-" plus 8 hex digits; see remove_kept_profiles.
+_GENERATED_ID_SUFFIX = re.compile(r"[0-9a-f]{8}-")
+
+
+def _clear_provider_cookies(profile: Path, provider: str) -> int:
+    """Delete the provider's cookie rows from a kept browser profile.
+
+    Works on the cookie database directly, so no decryption is needed. Other
+    domains (the identity provider's login) stay. Raises sqlite3.Error or
+    OSError when the database is locked, corrupt or has another schema.
+    """
+    removed = 0
+    for relative in _COOKIE_DB_PATHS:
+        path = profile / relative
+        if not path.is_file():
+            continue
+        connection = sqlite3.connect(path, timeout=2)
+        try:
+            rows = connection.execute("SELECT rowid, host_key FROM cookies").fetchall()
+            doomed = [
+                (rowid,)
+                for rowid, host_key in rows
+                if cookie_domain_in_scope(str(host_key), provider)
+            ]
+            if doomed:
+                connection.executemany("DELETE FROM cookies WHERE rowid = ?", doomed)
+                connection.commit()
+            removed += len(doomed)
+        finally:
+            connection.close()
+    return removed
+
+
+def remove_kept_profiles(account_id: str) -> None:
+    """Delete a removed account's kept sign-in profiles, for every browser root."""
+    prefix = f"kept-{_safe_name(account_id)}-"
+    roots = {_browser_profile_root(path) for _, path in _browser_candidates()}
+    roots.add(app_data_dir() / "browser-signin")
+    for root in roots:
+        try:
+            candidates = sorted(root.glob(prefix + "*")) if root.is_dir() else []
+        except OSError:
+            continue
+        for profile in candidates:
+            # "kept-claude_api-" must not claim "kept-claude_api-1a2b3c4d-chrome",
+            # which belongs to the account "claude_api-1a2b3c4d".
+            if _GENERATED_ID_SUFFIX.match(profile.name[len(prefix):]):
+                continue
+            try:
+                profile.resolve().relative_to(root.resolve())
+                shutil.rmtree(profile, ignore_errors=True)
+            except (OSError, ValueError):
+                log.warning("refusing to remove unexpected kept profile path=%s", profile)
+
+
 def _reserve_local_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
@@ -181,6 +248,7 @@ class ExternalLoginWorker(QThread):
         self._websocket_url: str | None = None
         self._profile_dir: Path | None = None
         self._profile_root: Path | None = None
+        self._profile_kept = False
         self._stop_event = threading.Event()
 
     def run(self) -> None:
@@ -195,11 +263,34 @@ class ExternalLoginWorker(QThread):
 
         profile_root = _browser_profile_root(browser)
         self._profile_root = profile_root
+        keep = self._keeps_profile()
+        cleared = 0
+        fallback = False
         try:
             profile_root.mkdir(parents=True, exist_ok=True)
-            self._profile_dir = Path(
-                tempfile.mkdtemp(prefix=f"{self._account_id}-", dir=profile_root)
-            )
+            if keep:
+                kept_dir = _kept_profile_dir(profile_root, self._account_id, browser)
+                try:
+                    if kept_dir.exists():
+                        cleared = _clear_provider_cookies(kept_dir, self._provider)
+                    else:
+                        kept_dir.mkdir()
+                except (sqlite3.Error, OSError) as exc:
+                    log.warning(
+                        "kept sign-in profile unusable, using a temporary one "
+                        "provider=%s error=%s",
+                        self._account_id,
+                        exc,
+                    )
+                    keep = False
+                    fallback = True
+                else:
+                    self._profile_dir = kept_dir
+            if self._profile_dir is None:
+                self._profile_dir = Path(
+                    tempfile.mkdtemp(prefix=f"{self._account_id}-", dir=profile_root)
+                )
+            self._profile_kept = keep
             self._debug_port = _reserve_local_port()
         except OSError as exc:
             self.failed.emit(f"Could not prepare the temporary browser: {exc}")
@@ -231,6 +322,14 @@ class ExternalLoginWorker(QThread):
             self._account_id,
             browser.name,
         )
+        log.info(
+            "external sign-in profile provider=%s kept=%s cleared_cookies=%d "
+            "fallback=%s",
+            self._account_id,
+            self._profile_kept,
+            cleared,
+            fallback,
+        )
         self.status_changed.emit(
             f"Finish signing in to {self._provider_name()} in "
             f"{BROWSER_LABELS.get(self._browser_id or '', browser.stem)}. "
@@ -242,6 +341,14 @@ class ExternalLoginWorker(QThread):
         finally:
             self._close_browser()
             self._cleanup_profile()
+
+    def _keeps_profile(self) -> bool:
+        spec = provider_spec(self._provider)
+        return (
+            spec is not None
+            and spec.login is not None
+            and spec.login.keep_browser_profile
+        )
 
     def _provider_name(self) -> str:
         spec = provider_spec(self._provider)
@@ -370,14 +477,29 @@ class ExternalLoginWorker(QThread):
     def _cleanup_profile(self) -> None:
         profile = self._profile_dir
         root = self._profile_root
+        kept = self._profile_kept
         self._profile_dir = None
         self._profile_root = None
+        self._profile_kept = False
         if profile is None:
             return
         try:
             if root is None:
                 raise ValueError("missing profile root")
             profile.resolve().relative_to(root.resolve())
+            if kept:
+                # Keep the browser's other sites; the next launch clears again
+                # (or falls back to a temporary profile) if this fails.
+                try:
+                    _clear_provider_cookies(profile, self._provider)
+                except (sqlite3.Error, OSError) as exc:
+                    log.warning(
+                        "could not clear kept sign-in profile cookies "
+                        "provider=%s error=%s",
+                        self._account_id,
+                        exc,
+                    )
+                return
             for attempt in range(3):
                 shutil.rmtree(profile, ignore_errors=True)
                 if not profile.exists():

@@ -1,11 +1,13 @@
 # Console session renewal
 
-**Status:** step 3 works (read 2026-11-17), shipping in 0.8.7. The session signed in at 22:05
-EST on 2026-11-09 was re-issued by the server at 17:06 EST on 2026-11-15,
-during an ordinary check, 29 hours before it would have ended. Before the
-fix the app's session ran its full 7 days with no re-issue (step 2). Steps 3
-and 5 built 2026-11-09 (`0e3e444`, `1797d5a`, `a41b27f`). One renewal seen;
-the next is due before 2026-11-22 11:06 EST. No expiry on screen.
+**Status:** step 3 renewed once, not twice (read 2026-11-22), shipped in
+0.8.7. The session signed in at 22:05 EST on 2026-11-09 was re-issued by the
+server at 17:06 EST on 2026-11-15, during an ordinary check, 29 hours before
+it would have ended. The re-issued session got no second re-issue and signed
+out at 11:08 EST on 2026-11-22, its own expiry, although the app checked
+throughout its last days (see "Second session" under step 3). Steps 3 and 5
+built 2026-11-09 (`0e3e444`, `1797d5a`, `a41b27f`). No expiry on screen.
+Next: John's call among the options under "If step 3 fails".
 
 **Trigger to build the fix:** met 2026-11-09 (step 2 result below).
 
@@ -393,6 +395,40 @@ wrong on this point. What the evidence now allows:
      re-issues fall 6 hours short of 28 days the same way. `secrets.dat` still
      holds the sign-in copy, expired since Nov 17, so after a first renewal a
      hydrate from the keyring (profile with no Cookies file) signs out.
+   - **Second session: no renewal (read 2026-11-22).** The Nov 15 cookies
+     (expiring 2026-11-22T16:06Z) were never re-issued. Last good check
+     11:03:21 EST Nov 22, first 403 `account_session_invalid` at 11:08:50.
+     The app ran throughout: restart to the 0.8.7 frozen build at 08:21 Nov
+     18 (`browser identity ... version=157.0.8103.79 applied=True`, hydration
+     skipped with `profile_has_live_cookies`), then checks every 5 minutes in
+     waking hours and hourly overnight from 84 hours in (Nov 19 05:06) to
+     expiry. The only `claude_api` re-issues were `activitySessionId` and
+     `intercom-session-lupk8zyo`. Chrome gives no comparison this time: its
+     last Console visit was 2026-11-12 20:23 (History). Two readings fit
+     everything seen so far:
+     - **One renewal per sign-in.** The server extends a sign-in once, near
+       its end, for about 12.5 days in all (Nov 9 22:05 to Nov 22 11:06).
+     - **A one-time move to the V3 cookie, not a renewal.** Both re-issues
+       ever seen (Chrome 08:22 Nov 9, the app 17:06 Nov 15) were the first
+       `sessionKeyV3` or `sessionKeyV3LC` in that jar, and every sign-in so
+       far, Nov 9 22:05 included, issued only `sessionKey` and
+       `sessionKeyLC`. If new sign-ins now issue V3 directly, they get a flat
+       7 days and no re-issue.
+     - **Telling them apart costs nothing:** read the next sign-in's
+       `external sign-in captured provider=claude_api cookie_names=` line. V3
+       names in it: expect 7 days flat. V2 names only: expect one re-issue
+       near the end.
+     - Either way no lead is left for a second renewal, and each further test
+       costs a full session lifetime. Step 3 counts as failed for the goal of
+       never signing in again.
+   - **Third sign-in (2026-11-22 22:05 EST, external Chrome, email login).**
+     Captured `sessionKey` and `sessionKeyLC` only, no V3, expiring
+     2026-11-30T03:05Z (168 hours); first check `result=ok`. A fresh sign-in
+     still issues the old names, so both readings above predict one re-issue
+     near the end and a lapse about 12.5 days after sign-in, around Dec 5 to
+     6. The embedded email-code test was not run (the sign-in went through the
+     external window), so it is still open for the next sign-in. Read with
+     `grep -E "profile=claude_api name=sessionKey" ai-gauge.log` from Nov 26.
    - **Known gaps.** `hydrate_all_from_keyring` re-sets stored cookies as
      `.platform.claude.com` domain cookies when a profile has no Cookies
      file, so the `.claude.com` ones lose their domain in that case only.
@@ -419,6 +455,38 @@ sign-in quicker: today the sign-in browser profile starts empty, so every
 sign-in is a full Google sign-in. Keeping that profile makes it one click,
 at the cost of a Google session stored in the app's folder (see
 Alternatives). John's call at that point.
+
+Options as of 2026-11-22, after the second session lapsed:
+
+- **Keep the sign-in browser profile (built 2026-11-22, `701d6f3`, John's
+  choice).** `LoginSpec.keep_browser_profile`, set for `claude_api` only. The
+  profile lives in `browser-signin/kept-{account}-{browser}`, one per browser
+  because one Chromium browser's profile can break in another. The
+  Console's own cookies are deleted from its cookie database (sqlite,
+  `host_key` through `cookie_domain_in_scope`) before each launch and after
+  each capture, so a server-killed session left in the profile cannot be
+  captured as a new sign-in. If that delete fails, the run falls back to a
+  temporary profile. Removing the account in Settings deletes its kept
+  profiles. Log line: `external sign-in profile provider=claude_api
+  kept=True cleared_cookies=N fallback=False`. The saving only applies to a
+  Google sign-in: an email sign-in still needs its code. Cost: a Google
+  session for the work account on disk, readable by anything running as
+  John.
+- **Automatic re-sign-in (on top of the above, 2 to 3 commits).** When the
+  tile flips to `auth_required`, open the kept profile and drive the Console
+  login over the CDP connection sign-in already holds. No touch while Google
+  does not ask for a password, but a Chrome window appears briefly and the
+  automation breaks whenever the login page changes.
+- **Email-code sign-in inside the app (test, no build).** The sign-in window's
+  "Use embedded browser instead" (`login_window.py:292`) signs in to the
+  Console with an email code. A session born under the app's identity, as
+  claude.ai's is. claude.ai renews in the app every 6 hours, so this is the
+  one untested way the Console might do the same. Low odds, and it costs a
+  session lifetime to learn.
+- **Estimate the balance while signed out (rejected for now).** Subtract
+  spend from the Admin API's cost report from the last scraped balance. Misses
+  top-ups and auto-reload, and an admin key can create and revoke API keys and
+  manage members, a heavier secret than the Google session.
 
 ## Alternatives considered
 

@@ -666,3 +666,49 @@ def test_fable_row_glued_to_next_section_in_wrapper_only(tmp_path):
     )
     assert percents(result) == {"session": 6, "weekly_all": 25, "weekly_fable": 22}
     assert result["weekly_fable"]["reset_text"] == "Monday 5:00 PM"
+
+
+# Live Max-account page, 2026-12-10: the breakdown is open by default, the
+# rows drop "used", and the Fable reading names its own limit.
+DEC_SESSION = "Current sessionResets at 2:00 PM9%"
+DEC_WEEK = "This weekResets Monday 5:00 PM18%"
+DEC_PRODUCTS = "Claude Code18%"
+DEC_FABLE_ROW = "FableUp to 50% of your weekly limitResets Monday 5:00 PM19% of Fable limit"
+DEC_BODY = LIVE_HEAD + DEC_SESSION + DEC_WEEK + DEC_PRODUCTS + DEC_FABLE_ROW + LIVE_TAIL
+
+
+def test_december_2026_fable_reading_names_its_limit(tmp_path):
+    result = run_extractor(
+        tmp_path,
+        [
+            (DEC_BODY, 900),
+            (DEC_SESSION, 60),
+            (DEC_WEEK, 60),
+            (DEC_PRODUCTS, 40),
+            (DEC_FABLE_ROW, 60),
+        ],
+    )
+    assert percents(result) == {"session": 9, "weekly_all": 18, "weekly_fable": 19}
+    assert result["weekly_fable"]["reset_text"] == "Monday 5:00 PM"
+    assert "__retry_after_ms" not in result
+
+
+def test_december_2026_fable_reading_glued_to_next_section_in_wrapper_only(tmp_path):
+    """The "Fable" in "of Fable limit" must not cut the row before its reading."""
+    result = run_extractor(
+        tmp_path,
+        [(DEC_BODY, 900), (DEC_SESSION, 60), (DEC_WEEK, 60)],
+    )
+    assert percents(result) == {"session": 9, "weekly_all": 18, "weekly_fable": 19}
+    assert result["weekly_fable"]["reset_text"] == "Monday 5:00 PM"
+
+
+def test_fable_cap_caption_alone_is_not_a_reading(tmp_path):
+    """"Up to 50% of your weekly limit" is the cap, not usage."""
+    caption_only = "FableUp to 50% of your weekly limitResets Monday 5:00 PM"
+    body = LIVE_HEAD + DEC_SESSION + DEC_WEEK + caption_only
+    result = run_extractor(
+        tmp_path,
+        [(body, 900), (DEC_SESSION, 60), (DEC_WEEK, 60), (caption_only, 60)],
+    )
+    assert percents(result) == {"session": 9, "weekly_all": 18, "weekly_fable": None}

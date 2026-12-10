@@ -93,12 +93,15 @@ EXTRACTOR_JS = r"""
       /\b(?:used|remaining)\s*:?\s*\d+(?:\.\d+)?\s*%/i.test(after);
   }
 
-  // A usage reading proper: a percentage tied to "used" or "remaining". Unlike
-  // hasUsageValue this rejects promo copy such as "Up to 30% off". No \b after
-  // "used": textContent glues the next node on ("22% usedLimit resets").
+  // A usage reading proper: a percentage tied to "used" or "remaining", or
+  // (December 2026) "19% of Fable limit". Unlike hasUsageValue this rejects
+  // promo copy such as "Up to 30% off", and the row's own cap caption "Up to
+  // 50% of your weekly limit". No \b after "used" or "limit": textContent glues
+  // the next node on ("22% usedLimit resets").
   function hasUsageReading(after) {
     return /\d+(?:\.\d+)?\s*%\s*(?:used|remaining)/i.test(after) ||
-      /\b(?:used|remaining)\s*:?\s*\d+(?:\.\d+)?\s*%/i.test(after);
+      /\b(?:used|remaining)\s*:?\s*\d+(?:\.\d+)?\s*%/i.test(after) ||
+      /\d+(?:\.\d+)?\s*%\s*of\s+fable\s+(?:\d+(?:\.\d+)?\s+)?limit/i.test(after);
   }
 
   function headsARow(text, label) {
@@ -121,10 +124,18 @@ EXTRACTOR_JS = r"""
   }
 
   function isEmbeddedLabel(text, index, label) {
+    const lower = label.toLowerCase();
     // "This week" is also part of the distinct "Fable this week" label.
     // Do not let the Fable row stand in for the all-model weekly row.
-    return label.toLowerCase() === 'this week' &&
-      text.slice(Math.max(0, index - 6), index).toLowerCase() === 'fable ';
+    if (lower === 'this week') {
+      return text.slice(Math.max(0, index - 6), index).toLowerCase() === 'fable ';
+    }
+    // "Fable" inside the row's own reading ("19% of Fable limit") does not
+    // start another row; cutting there would drop the reading from the row.
+    if (lower === 'fable') {
+      return /^\s*(?:\d+(?:\.\d+)?\s+)?limit/i.test(text.slice(index + label.length));
+    }
+    return false;
   }
 
   function nextRowLabel(text, start) {

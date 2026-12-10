@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- The Claude tile's Fable bar shows again: Claude's usage page now words the Fable reading as "19% of Fable limit".
+
 ## 0.8.7 - 2026-11-17
 
 ### Changed

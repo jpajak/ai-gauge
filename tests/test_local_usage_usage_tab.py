@@ -81,7 +81,7 @@ def service(tmp_path):
     config.local_usage.claude.log_root = str(claude)
     config.local_usage.codex.account_id = "codex"
     config.local_usage.codex.log_root = str(codex)
-    svc = LocalUsageService(config, base_dir=tmp_path / "data")
+    svc = LocalUsageService(config, base_dir=tmp_path / "data", now=lambda: NOW)
     yield svc
     svc.shutdown()
 

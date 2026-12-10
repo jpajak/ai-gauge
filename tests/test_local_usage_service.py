@@ -1,5 +1,6 @@
 import logging
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,9 @@ from aigauge.local_usage.service import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "local_usage"
+# The fixture logs are dated 2026-09-10. A fixed clock keeps them inside the
+# retention window however long after that the tests run.
+NOW = datetime(2026, 9, 10, 13, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture
@@ -76,7 +80,7 @@ def test_reassigning_or_moving_folder_starts_new_comparison_period(tracked_confi
 
 
 def test_run_sync_imports_assigned_providers(tracked_config, tmp_path):
-    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data")
+    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data", now=lambda: NOW)
     try:
         results = service.run_sync()
         assert {r.provider for r in results} == {"claude", "codex"}
@@ -90,7 +94,7 @@ def test_clear_data_deletes_only_the_database(tracked_config, tmp_path):
     data = tmp_path / "data"
     data.mkdir()
     (data / "history.jsonl").write_text("{}\n", encoding="utf-8")
-    service = LocalUsageService(tracked_config, base_dir=data)
+    service = LocalUsageService(tracked_config, base_dir=data, now=lambda: NOW)
     service.run_sync()
     log_file = Path(tracked_config.local_usage.claude.log_root) / "c--proj" / "sess-a.jsonl"
 
@@ -104,7 +108,7 @@ def test_clear_data_deletes_only_the_database(tracked_config, tmp_path):
 
 
 def test_start_from_now_then_import_history_clears_it(tracked_config, tmp_path, monkeypatch):
-    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data")
+    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data", now=lambda: NOW)
     requested = []
     monkeypatch.setattr(service, "request_import", lambda kind="incremental": requested.append(kind))
     try:
@@ -120,7 +124,7 @@ def test_start_from_now_then_import_history_clears_it(tracked_config, tmp_path, 
 
 
 def test_background_import_emits_finished(tracked_config, tmp_path, qtbot):
-    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data")
+    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data", now=lambda: NOW)
     try:
         with qtbot.waitSignal(service.import_finished, timeout=10000) as signal:
             assert service.request_import()
@@ -143,7 +147,7 @@ def _finished_records(caplog):
 
 
 def test_import_that_parsed_nothing_is_logged_at_debug(tracked_config, tmp_path, caplog):
-    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data")
+    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data", now=lambda: NOW)
     try:
         with caplog.at_level(logging.DEBUG, logger=service_module.log.name):
             service.run_sync()  # imports the fixtures
@@ -160,7 +164,7 @@ def test_import_that_parsed_nothing_is_logged_at_debug(tracked_config, tmp_path,
 def test_import_that_was_cancelled_or_errored_stays_at_info(
     tracked_config, tmp_path, caplog, monkeypatch
 ):
-    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data")
+    service = LocalUsageService(tracked_config, base_dir=tmp_path / "data", now=lambda: NOW)
     try:
         for result in (
             ProviderImportResult("claude", cancelled=True),

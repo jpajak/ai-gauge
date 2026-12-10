@@ -37,7 +37,7 @@ def service(tmp_path):
     config.local_usage.claude.account_id = "claude"
     config.local_usage.claude.log_root = str(claude)
     config.local_usage.codex.enabled = False
-    svc = LocalUsageService(config, base_dir=tmp_path / "data")
+    svc = LocalUsageService(config, base_dir=tmp_path / "data", now=lambda: NOW)
     svc.run_sync()
     yield svc
     svc.shutdown()

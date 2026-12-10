@@ -2,9 +2,19 @@
 
 ## Unreleased
 
+## 0.8.8 - 2026-12-10
+
+### Changed
+
+- Signing in to the Claude API tile again takes one click with a Google account. The sign-in browser now keeps its profile, including that Google session, in AI Gauge's data folder; removing the account in Settings deletes it.
+
 ### Fixed
 
 - The Claude tile's Fable bar shows again: Claude's usage page now words the Fable reading as "19% of Fable limit".
+
+### Known limitations
+
+- The Claude API tile still needs signing in again about every two weeks: the Console renews its session once, not a second time.
 
 ## 0.8.7 - 2026-11-17
 

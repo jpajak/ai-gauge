@@ -459,7 +459,7 @@ Alternatives). John's call at that point.
 Options as of 2026-11-22, after the second session lapsed:
 
 - **Keep the sign-in browser profile (built 2026-11-22, `701d6f3`, John's
-  choice).** `LoginSpec.keep_browser_profile`, set for `claude_api` only. The
+  choice, shipping in 0.8.8).** `LoginSpec.keep_browser_profile`, set for `claude_api` only. The
   profile lives in `browser-signin/kept-{account}-{browser}`, one per browser
   because one Chromium browser's profile can break in another. The
   Console's own cookies are deleted from its cookie database (sqlite,

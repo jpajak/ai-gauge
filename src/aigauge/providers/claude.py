@@ -46,8 +46,41 @@ EXTRACTOR_JS = r"""
     ['Daily included routine runs']
   ];
 
+  // December 2026: each bar carries a pace marker, "Now: day 4 of 7" on the
+  // weekly rows and "Now: 4 hr 50 min of 5 hr" on the session. Left in, it
+  // runs on from the reset caption ("Monday 5:00 PM Now: day 4 of 7") and no
+  // reset time parses. Where text arrives glued (no child nodes), "day 4 of
+  // 7" + "32%" reads as 732%, so the day form's total is the week's 7 days,
+  // matched literally: a looser number would swallow the reading's leading
+  // digits. The time form ends in a unit, so it cannot.
+  const PACE_MARKER = /Now:\s*(?:day\s+\d+\s+of\s+7(?:\s*days?)?|(?:\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?|m)\s*)+of\s+\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?|m))/gi;
+
+  // An element's text with a space wherever one element's text meets the
+  // next's. textContent runs them together, so a number in one element fused
+  // with the reading in the next ("7" + "32%" = 732%), and captions fused with
+  // the words after them ("22% usedLimit resets"). Text nodes of one element
+  // still join as they stand, so "48" + "%" from one template stays 48%.
+  function spacedText(el) {
+    if (!el.childNodes) return el.textContent || '';
+    const parts = [];
+    let lastParent = null;
+    const walk = (node) => {
+      for (const child of Array.from(node.childNodes)) {
+        if (child.nodeType === 3) {
+          if (lastParent !== null && child.parentNode !== lastParent) parts.push(' ');
+          parts.push(child.nodeValue || '');
+          lastParent = child.parentNode;
+        } else if (child.nodeType === 1) {
+          walk(child);
+        }
+      }
+    };
+    walk(el);
+    return parts.join('');
+  }
+
   function norm(el) {
-    return (el.textContent || '').replace(/\s+/g, ' ').trim();
+    return spacedText(el).replace(PACE_MARKER, ' ').replace(/\s+/g, ' ').trim();
   }
 
   // A label only counts when it actually heads a usage row — i.e. it is
@@ -447,6 +480,16 @@ def _build_snapshot(
         percent = normalize_percent(card.get("percent"), card.get("kind", ""))
         if percent is None:
             continue
+        if percent > 100:
+            # Most likely the page changed and a nearby number was read into
+            # the reading (December 2026: 32% read as 732%). Keep the row's
+            # text in the log so the next such change can be diagnosed.
+            log.warning(
+                "claude row over 100%% key=%s percent=%s raw=%r",
+                key,
+                percent,
+                card.get("raw"),
+            )
         resets_at = _parse_reset_text(card.get("reset_text"))
         resets_at, reset_label, idle_note = idle_reset_state(
             percent=percent,

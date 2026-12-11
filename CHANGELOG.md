@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- The Claude tile's Weekly and Fable bars read the right percentage again, and its rows show their reset times. Claude's usage page added a "Now: day 4 of 7" marker under each bar, and it was being read as part of the percentage (32% showed as 732%).
+
 ## 0.8.8 - 2026-12-10
 
 ### Changed

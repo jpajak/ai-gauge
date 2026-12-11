@@ -712,3 +712,153 @@ def test_fable_cap_caption_alone_is_not_a_reading(tmp_path):
         [(body, 900), (DEC_SESSION, 60), (DEC_WEEK, 60), (caption_only, 60)],
     )
     assert percents(result) == {"session": 9, "weekly_all": 18, "weekly_fable": None}
+
+
+# Live Max-account page, 2026-12-11: each bar gained a pace marker under it.
+# textContent glues it to the reading ("day 4 of 7" + "32%" = "of 732%") and
+# to the reset caption ("5:00 PMNow:").
+PACE_SESSION = "Current sessionResets at 1:00 PMNow: 4 hr 50 min of 5 hr48%"
+PACE_WEEK = "This weekResets Monday 5:00 PMNow: day 4 of 732%"
+PACE_PRODUCTS = "Claude Code32%"
+PACE_FABLE_ROW = (
+    "FableUp to 50% of your weekly limitResets Monday 5:00 PM"
+    "Now: day 4 of 733% of Fable limit"
+)
+PACE_BODY = LIVE_HEAD + PACE_SESSION + PACE_WEEK + PACE_PRODUCTS + PACE_FABLE_ROW + LIVE_TAIL
+
+
+def test_pace_marker_does_not_glue_onto_the_reading(tmp_path):
+    result = run_extractor(
+        tmp_path,
+        [
+            (PACE_BODY, 900),
+            (PACE_SESSION, 60),
+            (PACE_WEEK, 60),
+            (PACE_PRODUCTS, 40),
+            (PACE_FABLE_ROW, 60),
+        ],
+    )
+    assert percents(result) == {"session": 48, "weekly_all": 32, "weekly_fable": 33}
+    assert result["session"]["reset_text"] == "at 1:00 PM"
+    assert result["weekly_all"]["reset_text"] == "Monday 5:00 PM"
+    assert result["weekly_fable"]["reset_text"] == "Monday 5:00 PM"
+    assert "__retry_after_ms" not in result
+
+
+def test_pace_marker_stripped_from_the_wrapper_too(tmp_path):
+    """The Fable row read from the page wrapper alone still drops the marker."""
+    result = run_extractor(
+        tmp_path,
+        [(PACE_BODY, 900), (PACE_SESSION, 60), (PACE_WEEK, 60)],
+    )
+    assert percents(result) == {"session": 48, "weekly_all": 32, "weekly_fable": 33}
+    assert result["weekly_fable"]["reset_text"] == "Monday 5:00 PM"
+
+
+@pytest.mark.parametrize(
+    ("glued", "expected"),
+    [("of 70%", 0), ("of 75%", 5), ("of 7100%", 100)],
+)
+def test_pace_marker_day_total_never_takes_the_readings_digits(tmp_path, glued, expected):
+    """"of 75%" is 5% (not 75%), and "of 70%" is 0%: the total is the week's 7."""
+    week = f"This weekResets Monday 5:00 PMNow: day 1 {glued}"
+    body = LIVE_HEAD + PACE_SESSION + week
+    result = run_extractor(tmp_path, [(body, 900), (PACE_SESSION, 60), (week, 60)])
+    assert percents(result)["weekly_all"] == expected
+
+
+def test_pace_marker_session_forms_under_an_hour_and_whole_hours(tmp_path):
+    for marker, reading in (("Now: 50 min of 5 hr", "7%"), ("Now: 3 hr of 5 hr", "100%")):
+        session = f"Current sessionResets at 1:00 PM{marker}{reading}"
+        body = LIVE_HEAD + session + PACE_WEEK
+        result = run_extractor(tmp_path, [(body, 900), (session, 60), (PACE_WEEK, 60)])
+        assert percents(result)["session"] == float(reading.rstrip("%"))
+        assert result["session"]["reset_text"] == "at 1:00 PM"
+
+
+# The live page is a tree of elements, and the extractor puts a space where one
+# element's text meets the next's. This harness builds rows as element trees:
+# each row is a list of segments, one element per segment, and a segment given
+# as a list is one element holding several text nodes (a template's "48" + "%").
+TREE_HARNESS = HARNESS.replace(
+    """const elements = nodes.map(([text, height]) => ({
+  textContent: text,
+  getBoundingClientRect: () => ({ height }),
+}));""",
+    """function segmentElement(segment) {
+  const el = { nodeType: 1 };
+  const texts = Array.isArray(segment) ? segment : [segment];
+  el.childNodes = texts.map((value) => ({ nodeType: 3, nodeValue: value, parentNode: el }));
+  el.textContent = texts.join('');
+  return el;
+}
+const elements = nodes.map(([segments, height]) => {
+  const children = segments.map(segmentElement);
+  return {
+    nodeType: 1,
+    childNodes: children,
+    textContent: children.map((c) => c.textContent).join(''),
+    getBoundingClientRect: () => ({ height }),
+  };
+});""",
+).replace("body: { textContent: nodes[0][0] }", "body: { textContent: elements[0].textContent }")
+
+
+def run_tree_extractor(tmp_path, rows: list[tuple[list, int]]) -> dict:
+    """Like run_extractor, but each row is (segments, height); the first is the wrapper."""
+    assert "segmentElement" in TREE_HARNESS  # the replace above found its target
+    harness = tmp_path / "tree_harness.js"
+    script = tmp_path / "extractor.js"
+    nodes = tmp_path / "tree_nodes.json"
+    harness.write_text(TREE_HARNESS, encoding="utf-8")
+    script.write_text(EXTRACTOR_JS, encoding="utf-8")
+    nodes.write_text(json.dumps(rows), encoding="utf-8")
+    out = subprocess.run(
+        ["node", str(harness), str(nodes), str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return json.loads(out.stdout)
+
+
+TREE_HEAD = ["Your usage", "Max", "On track. You should reach Monday’s reset with room to spare."]
+TREE_SESSION = ["Current session", "Resets at 1:00 PM", "Now: 4 hr 50 min of 5 hr", "48%"]
+TREE_WEEK = ["This week", "Resets Monday 5:00 PM", "Now: day 4 of 7", "32%"]
+TREE_PRODUCTS = ["Claude Code", "32%"]
+TREE_FABLE = [
+    "Fable", "Up to 50% of your weekly limit", "Resets Monday 5:00 PM",
+    "Now: day 4 of 7", "33% of Fable limit",
+]
+
+
+def tree_page(*rows: list) -> list[tuple[list, int]]:
+    wrapper = TREE_HEAD + [segment for row in rows for segment in row]
+    return [(wrapper, 900)] + [(row, 60) for row in rows]
+
+
+def test_tree_live_page_reads_each_row_and_its_reset(tmp_path):
+    result = run_tree_extractor(
+        tmp_path, tree_page(TREE_SESSION, TREE_WEEK, TREE_PRODUCTS, TREE_FABLE)
+    )
+    assert percents(result) == {"session": 48, "weekly_all": 32, "weekly_fable": 33}
+    assert result["session"]["reset_text"] == "at 1:00 PM"
+    assert result["weekly_all"]["reset_text"] == "Monday 5:00 PM"
+    assert result["weekly_fable"]["reset_text"] == "Monday 5:00 PM"
+
+
+def test_tree_unknown_number_beside_the_reading_never_fuses_with_it(tmp_path):
+    """A caption the extractor has never seen ends in a number: 32% stays 32%."""
+    week = ["This week", "Resets Monday 5:00 PM", "Ahead of pace by 7", "32%"]
+    fable = ["Fable", "Up to 50% of your weekly limit", "Resets Monday 5:00 PM", "Day 4 of 7", "5% of Fable limit"]
+    result = run_tree_extractor(tmp_path, tree_page(TREE_SESSION, week, fable))
+    assert percents(result) == {"session": 48, "weekly_all": 32, "weekly_fable": 5}
+
+
+def test_tree_text_nodes_of_one_element_still_join(tmp_path):
+    """A template renders "48" and "%" as two text nodes of one element."""
+    session = ["Current session", "Resets at 1:00 PM", ["48", "%"]]
+    result = run_tree_extractor(tmp_path, tree_page(session, TREE_WEEK))
+    assert percents(result)["session"] == 48
+    assert result["session"]["reset_text"] == "at 1:00 PM"

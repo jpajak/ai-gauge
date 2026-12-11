@@ -347,3 +347,29 @@ def test_claude_fable_enabled_on_plan_without_the_row_is_not_an_error():
 
     assert snapshot.status == SnapshotStatus.OK
     assert [metric.label for metric in snapshot.metrics] == ["Session", "Weekly"]
+
+
+def test_claude_reading_over_100_logs_the_row_text(caplog):
+    """A reading over 100% most likely means a page change: keep its row text."""
+    raw = "This weekResets Monday 5:00 PMNow: day 4 of 732%"
+    with caplog.at_level("WARNING", logger="aigauge.providers.claude"):
+        snapshot = _build_snapshot(
+            {
+                "logged_out": False,
+                "session": {"percent": 48, "kind": "unknown", "reset_text": None},
+                "weekly_all": {
+                    "percent": 732,
+                    "kind": "unknown",
+                    "reset_text": None,
+                    "raw": raw,
+                },
+                "title": "Settings - Claude",
+                "url": CLAUDE_USAGE_URL,
+                "body_text": "Your usage Current session 48% This week 732%",
+            },
+        )
+
+    assert [m.percent_used for m in snapshot.metrics] == [48.0, 732.0]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1
+    assert "key=weekly_all" in warnings[0] and raw in warnings[0]

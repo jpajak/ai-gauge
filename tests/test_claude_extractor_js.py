@@ -862,3 +862,12 @@ def test_tree_text_nodes_of_one_element_still_join(tmp_path):
     result = run_tree_extractor(tmp_path, tree_page(session, TREE_WEEK))
     assert percents(result)["session"] == 48
     assert result["session"]["reset_text"] == "at 1:00 PM"
+
+
+def test_pace_marker_after_a_dated_reset_caption(tmp_path):
+    """Right after the weekly reset the caption is a date: "Resets Dec 21, 5:00 PM"."""
+    week = "This weekResets Dec 21, 5:00 PMNow: day 1 of 76%"
+    body = LIVE_HEAD + PACE_SESSION + week
+    result = run_extractor(tmp_path, [(body, 900), (PACE_SESSION, 60), (week, 60)])
+    assert percents(result)["weekly_all"] == 6
+    assert result["weekly_all"]["reset_text"] == "Dec 21, 5:00 PM"

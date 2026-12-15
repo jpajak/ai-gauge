@@ -192,6 +192,46 @@ _WEEKDAYS = {
 }
 
 
+_MONTHS = {
+    name: number
+    for number, names in enumerate(
+        (
+            ("jan", "january"),
+            ("feb", "february"),
+            ("mar", "march"),
+            ("apr", "april"),
+            ("may",),
+            ("jun", "june"),
+            ("jul", "july"),
+            ("aug", "august"),
+            ("sep", "sept", "september"),
+            ("oct", "october"),
+            ("nov", "november"),
+            ("dec", "december"),
+        ),
+        start=1,
+    )
+    for name in names
+}
+
+# A zone abbreviation written straight after a time: "5:00 PM EST", "17:00 UTC",
+# "9:00 AM GMT+1". The time part is matched first so the "PM" in "5:00 PM" is
+# never read as a zone. The page renders in the machine's local zone, so the
+# zone is dropped.
+_TRAILING_ZONE = re.compile(
+    r"^(?P<head>.*\d{1,2}:\d{2}(?:\s*(?i:[ap]m))?)"
+    r"\s+(?!(?i:[ap]m)\b)[A-Z]{2,5}(?:\s?[+-]\d{1,2}(?::?\d{2})?)?$"
+)
+
+# "Mon, Dec 21, 5:00 PM", "December 21 at 5:00 PM" (the "at" is already gone),
+# "Dec. 21, 2026 5:00 PM", "Dec 21 17:00". The time is required.
+_DATE_TIME = re.compile(
+    r"^(?:(?P<weekday>[A-Za-z]+),?\s+)?(?P<month>[A-Za-z]+)\.?\s+(?P<day>\d{1,2})"
+    r"(?:,?\s+(?P<year>\d{4}))?"
+    r"(?:,\s*|\s+)(?P<hour>\d{1,2}):(?P<minute>\d{2})\s*(?P<meridiem>(?i:[ap]m))?$"
+)
+
+
 def _parse_reset_text(text: str | None) -> datetime | None:
     """Parse a relative countdown or an absolute reset time."""
     if not text:
@@ -199,6 +239,9 @@ def _parse_reset_text(text: str | None) -> datetime | None:
     text = text.strip().rstrip(".")
     text = re.sub(r"^at\s+", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s+at\s+", " ", text, count=1, flags=re.IGNORECASE)
+    zone = _TRAILING_ZONE.match(text)
+    if zone:
+        text = zone.group("head")
     now = datetime.now()
 
     # Overview renders day-aware countdowns such as "6d 10h" and "5h 0m".
@@ -215,14 +258,14 @@ def _parse_reset_text(text: str | None) -> datetime | None:
         return now + timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
 
     # Absolute date+time: "Apr 29, 2026 8:53 AM"
-    for fmt in ("%b %d, %Y %I:%M %p", "%b %d %I:%M %p", "%B %d, %Y %I:%M %p"):
+    for fmt in ("%b %d, %Y %I:%M %p", "%B %d, %Y %I:%M %p"):
         try:
             return datetime.strptime(text, fmt)
         except ValueError:
             continue
 
     # Weekday + time: "Mon 6:00 PM", "Monday 18:00" → next matching weekday.
-    weekday_match = re.match(r"([A-Za-z]+)\s+(.+)$", text)
+    weekday_match = re.match(r"([A-Za-z]+),?\s+(.+)$", text)
     if weekday_match:
         weekday = _WEEKDAYS.get(weekday_match.group(1).lower())
         time_text = weekday_match.group(2).strip()
@@ -241,6 +284,11 @@ def _parse_reset_text(text: str | None) -> datetime | None:
                 except ValueError:
                     continue
 
+    # Month and day with a time: "Dec 21, 5:00 PM", "Mon, Dec 21 at 5:00 PM".
+    date_match = _DATE_TIME.match(text)
+    if date_match:
+        return _date_time_from_match(date_match, now)
+
     # Time-of-day only: "1:55 PM" → today (or tomorrow if past)
     for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):
         try:
@@ -252,6 +300,36 @@ def _parse_reset_text(text: str | None) -> datetime | None:
         except ValueError:
             continue
 
+    return None
+
+
+def _date_time_from_match(match: re.Match[str], now: datetime) -> datetime | None:
+    """Build the datetime for a month-and-day caption, or None if it is not one."""
+    weekday = match.group("weekday")
+    if weekday is not None and weekday.lower() not in _WEEKDAYS:
+        return None
+    month = _MONTHS.get(match.group("month").lower())
+    if month is None:
+        return None
+    hour, minute = int(match.group("hour")), int(match.group("minute"))
+    meridiem = match.group("meridiem")
+    if meridiem:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if meridiem.lower() == "pm" else 0)
+    day = int(match.group("day"))
+    if match.group("year"):
+        years: tuple[int, ...] = (int(match.group("year")),)
+    else:
+        years = (now.year, now.year + 1)
+    for year in years:
+        try:
+            candidate = datetime(year, month, day, hour, minute)
+        except ValueError:
+            continue
+        # Without a year, a caption a day or more in the past is next year's.
+        if len(years) == 1 or candidate >= now - timedelta(days=1):
+            return candidate
     return None
 
 

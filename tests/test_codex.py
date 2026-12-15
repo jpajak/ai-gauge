@@ -74,6 +74,64 @@ def test_parse_absolute_resets(fixed_now):
     assert _parse_reset_text("Oct 12, 2026 at 9:36 AM") == datetime(2026, 10, 12, 9, 36)
 
 
+@pytest.fixture
+def new_year_eve(monkeypatch):
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls):
+            return cls(2026, 12, 31, 23, 0)
+
+    monkeypatch.setattr(codex, "datetime", FixedDateTime)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Oct 12, 5:00 PM",
+        "Oct 12 at 5:00 PM",
+        "Oct 12, 5:00 PM EDT",
+        "Mon, Oct 12, 5:00 PM",
+        "Monday, October 12 at 5:00 PM",
+        "Oct. 12, 5:00 PM",
+        "Oct 12 17:00",
+        "Oct 12, 2026 5:00 PM",
+        "Oct 12, 5:00PM",
+        "Monday 5:00 PM EDT",
+        "Monday, 5:00 PM",
+        "Monday 5:00 PM GMT+1",
+        "Monday 5:00 PM GMT-05:00",
+        "Monday 17:00 UTC",
+    ],
+)
+def test_parse_reset_written_as_a_date_or_with_a_zone(text, fixed_now):
+    assert _parse_reset_text(text) == datetime(2026, 10, 12, 17, 0)
+
+
+def test_parse_date_reset_without_a_year_rolls_over_only_when_stale(fixed_now):
+    assert _parse_reset_text("Oct 5, 5:58 PM") == datetime(2026, 10, 5, 17, 58)
+    assert _parse_reset_text("Sept 3, 9:00 AM") == datetime(2027, 9, 3, 9, 0)
+    assert _parse_reset_text("Dec 21 at 5:00 PM") == datetime(2026, 12, 21, 17, 0)
+
+
+def test_parse_date_reset_across_new_year(new_year_eve):
+    assert _parse_reset_text("Jan 4, 5:00 PM") == datetime(2027, 1, 4, 17, 0)
+    assert _parse_reset_text("Dec 31, 11:30 PM") == datetime(2026, 12, 31, 23, 30)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Dec 21", "Feb 30, 5:00 PM", "Foo 21, 5:00 PM", "Foo, Oct 12, 5:00 PM",
+     "5:00 PM PM", "Oct 12, 13:00 PM", "Oct 12, 25:00"],
+)
+def test_unparseable_date_reset_is_none(text, fixed_now):
+    assert _parse_reset_text(text) is None
+
+
+def test_time_only_reset_still_parses_with_a_zone_or_without(fixed_now):
+    assert _parse_reset_text("5:00 PM") == datetime(2026, 10, 6, 17, 0)
+    assert _parse_reset_text("7:00 PM EST") == datetime(2026, 10, 5, 19, 0)
+
+
 def test_overview_body_fallback_reads_limits_and_countdowns(fixed_now):
     snapshot = _build_snapshot(usage_payload())
 

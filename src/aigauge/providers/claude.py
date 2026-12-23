@@ -83,6 +83,35 @@ EXTRACTOR_JS = r"""
     return spacedText(el).replace(PACE_MARKER, ' ').replace(/\s+/g, ' ').trim();
   }
 
+  // The time in a reset caption, and only the time: "Resets at 1:00 PM",
+  // "Resets Monday 5:00 PM", "Resets Dec 21, 5:00 PM", "Resets in 2 hr 59 min".
+  // The December 2026 holiday promo put a "2x" badge on the session and weekly
+  // rows, and both lost their reset time while the unbadged Fable row kept
+  // its own. Words the page adds before or after the caption are left out, and
+  // a "reset" with no time straight after it ("a free reset until Jan 3") is
+  // passed over.
+  const CLOCK = '\\d{1,2}:\\d{2}(?:\\s*[ap]m)?';
+  const WEEKDAY = '(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*';
+  const MONTH_DAY = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?\\s+\\d{1,2}(?:,?\\s+\\d{4})?';
+  const COUNTDOWN = '(?:\\d+\\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|[dhms]\\b)\\s*)+';
+  const RESET_TIME = new RegExp(
+    'Resets\\s+(?:in\\s+)?(' +
+      '(?:' + WEEKDAY + ',?\\s+)?' + MONTH_DAY + ',?\\s+(?:at\\s+)?' + CLOCK + '|' +
+      WEEKDAY + ',?\\s+(?:at\\s+)?' + CLOCK + '|' +
+      '(?:at\\s+)?' + CLOCK + '|' +
+      COUNTDOWN +
+    ')', 'i');
+
+  function resetTime(text) {
+    const match = text.match(RESET_TIME);
+    return match ? match[1].trim() : null;
+  }
+
+  function lastPercent(text) {
+    const matches = Array.from(text.matchAll(/(\d+(?:\.\d+)?)\s*%/g));
+    return matches.length ? parseFloat(matches[matches.length - 1][1]) : null;
+  }
+
   // A label only counts when it actually heads a usage row — i.e. it is
   // followed by the reset text or the percentage. Claude's usage page also
   // mentions model names in prose banners ("Fable 5 is still included with
@@ -225,25 +254,47 @@ EXTRACTOR_JS = r"""
     return best;
   }
 
+  // The shortest match can be a copy of the row holding only its label and
+  // reading ("This week 3%"). Take the time from another row-sized element
+  // with the same label and the same reading; never from a page wrapper, where
+  // the caption could belong to a different limit.
+  function resetTimeBeside(labels, percent) {
+    for (const el of Array.from(document.querySelectorAll('div, section, li'))) {
+      if (el.getBoundingClientRect().height > 140) continue;
+      const row = rowText(norm(el), labels);
+      if (!row || lastPercent(row) !== percent) continue;
+      const time = resetTime(row);
+      if (time) return time;
+    }
+    return null;
+  }
+
   function readRow(labels) {
     const text = findRowByLabels(labels);
     if (!text) return null;
-    const pctMatches = Array.from(text.matchAll(/(\d+(?:\.\d+)?)\s*%/g));
-    const pctMatch = pctMatches[pctMatches.length - 1];
+    const percent = lastPercent(text);
     const idle = labels.some(label => hasIdleRowCopy(text, label));
     const remaining = /remaining/i.test(text);
     const used = /used/i.test(text);
     const resetMatch = text.match(/Resets?\s+(?:in\s+)?(.+?)(?=\s*$|\s+(?:Daily|Weekly|All|Current|Claude|Fable|You)\b|\s*\d+%)/i);
     const pausedMatch = text.match(/\b((?:paused|unavailable|blocked)\b.+?\b(?:resets?|renews?))(?=\s*\d+%|\s*$)/i);
+    let resetText = null;
+    if (pausedMatch) {
+      // A paused sentence can itself contain "resets"; preserve the whole
+      // status instead of treating the words after that verb as a countdown.
+      resetText = pausedMatch[1].trim();
+    } else {
+      resetText = resetTime(text) ||
+        (idle || percent === null ? null : resetTimeBeside(labels, percent)) ||
+        (resetMatch ? resetMatch[1].trim() : null);
+    }
     return {
       raw: text.slice(0, 400),
       // The label-specific idle copy is more authoritative than a percentage
       // or "remaining" word inherited from a larger wrapper around other rows.
-      percent: idle ? 0 : (pctMatch ? parseFloat(pctMatch[1]) : null),
+      percent: idle ? 0 : percent,
       kind: idle ? 'used' : (remaining ? 'remaining' : (used ? 'used' : 'unknown')),
-      // A paused sentence can itself contain "resets"; preserve the whole
-      // status instead of treating the words after that verb as a countdown.
-      reset_text: pausedMatch ? pausedMatch[1].trim() : (resetMatch ? resetMatch[1].trim() : null),
+      reset_text: resetText,
     };
   }
 
@@ -371,6 +422,27 @@ EXTRACTOR_JS = r"""
 """
 
 
+# Rows already reported as having no readable reset time, digits removed, so a
+# page change is logged once and not on every refresh.
+_unread_resets_logged: dict[tuple[str, str], str] = {}
+
+
+def _log_unread_reset(account_id: str, key: str, card: dict[str, Any]) -> None:
+    """Keep the text of a used row whose reset time could not be read."""
+    raw = str(card.get("raw"))
+    shape = re.sub(r"\d+", "#", raw)
+    if _unread_resets_logged.get((account_id, key)) == shape:
+        return
+    _unread_resets_logged[(account_id, key)] = shape
+    log.warning(
+        "claude row without a reset time provider=%s key=%s reset_text=%r raw=%r",
+        account_id,
+        key,
+        card.get("reset_text"),
+        raw,
+    )
+
+
 def _is_claude_usage_url(url: str) -> bool:
     parsed = urlparse(url)
     if parsed.netloc and parsed.netloc != "claude.ai":
@@ -491,6 +563,8 @@ def _build_snapshot(
                 card.get("raw"),
             )
         resets_at = _parse_reset_text(card.get("reset_text"))
+        if resets_at is None and 0 < percent <= 100 and card.get("raw"):
+            _log_unread_reset(account_id, key, card)
         resets_at, reset_label, idle_note = idle_reset_state(
             percent=percent,
             resets_at=resets_at,

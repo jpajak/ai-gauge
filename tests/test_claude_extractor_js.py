@@ -871,3 +871,75 @@ def test_pace_marker_after_a_dated_reset_caption(tmp_path):
     result = run_extractor(tmp_path, [(body, 900), (PACE_SESSION, 60), (week, 60)])
     assert percents(result)["weekly_all"] == 6
     assert result["weekly_all"]["reset_text"] == "Dec 21, 5:00 PM"
+
+
+# December 2026 holiday promo: the session and weekly rows carry a "2x" badge
+# and their reset times stopped parsing; the unbadged Fable row was unaffected.
+# The visible text below is from a screenshot of the live page. That text parses
+# on its own, so the page also holds text the screenshot does not show; where it
+# sits is not known, and each candidate place is covered.
+PROMO_FABLE = [
+    "Fable", "Up to 50% of your weekly limit", "Resets Monday 5:00 PM",
+    "Now: day 2 of 7", "4% of Fable limit",
+]
+
+
+def promo_rows(badge: tuple = (), bar: tuple = ()) -> tuple[list, list, list, list]:
+    return (
+        ["Current session", "2x", *badge, "Resets at 1:00 PM", "Now: 4 hr 34 min of 5 hr", *bar, "17%"],
+        ["This week", "2x", *badge, "Resets Monday 5:00 PM", "Now: day 2 of 7", *bar, "3%"],
+        ["Claude Code", "3%"],
+        PROMO_FABLE,
+    )
+
+
+def assert_promo_page(result: dict) -> None:
+    assert percents(result) == {"session": 17, "weekly_all": 3, "weekly_fable": 4}
+    assert result["session"]["reset_text"] == "at 1:00 PM"
+    assert result["weekly_all"]["reset_text"] == "Monday 5:00 PM"
+    assert result["weekly_fable"]["reset_text"] == "Monday 5:00 PM"
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        {},
+        {"badge": ("2x usage and a free reset until Jan 3",)},
+        {"badge": ("Your limit resets twice as far until Jan 3, 4 PM PT",)},
+        {"bar": ("Usual limit",)},
+        {"bar": ("Your usual limit is 50% of this bar",)},
+    ],
+)
+def test_promo_text_in_a_row_does_not_hide_its_reset_time(tmp_path, hidden):
+    assert_promo_page(run_tree_extractor(tmp_path, tree_page(*promo_rows(**hidden))))
+
+
+def test_short_copy_of_a_row_does_not_hide_its_reset_time(tmp_path):
+    """The shortest match has the label and reading only; the full row has the time."""
+    page = tree_page(*promo_rows())
+    page += [(["Current session", "17%"], 20), (["This week", "3%"], 20)]
+    assert_promo_page(run_tree_extractor(tmp_path, page))
+
+
+def test_row_without_a_caption_does_not_borrow_another_limits_reset(tmp_path):
+    """Only a page wrapper joins this row to the credit's reset, so it has none."""
+    week = ["This week", "3%"]
+    credit = ["Claude Duet credit", "Resets Mon 5:00 PM", "$0 / $500 used"]
+    result = run_tree_extractor(tmp_path, tree_page(TREE_SESSION, week, credit))
+    assert percents(result)["weekly_all"] == 3
+    assert result["weekly_all"]["reset_text"] is None
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "at 1:00 PM", "17:00", "Monday 5:00 PM", "Mon 5:59 PM", "Dec 28, 5:00 PM",
+        "Mon, Dec 28, 5:00 PM", "Dec 28, 2026 at 5:00 PM", "6 min", "3 hr 10 min",
+        "6d 10h", "5 days",
+    ],
+)
+def test_each_caption_form_is_read_without_the_words_after_it(tmp_path, caption):
+    prefix = "Resets in " if caption[-1] in "nhs" else "Resets "
+    week = ["This week", prefix + caption, "Usual limit", "3%"]
+    result = run_tree_extractor(tmp_path, tree_page(TREE_SESSION, week))
+    assert result["weekly_all"]["reset_text"] == caption

@@ -373,3 +373,35 @@ def test_claude_reading_over_100_logs_the_row_text(caplog):
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1
     assert "key=weekly_all" in warnings[0] and raw in warnings[0]
+
+
+def test_used_row_without_a_reset_time_logs_its_text_once(caplog, monkeypatch):
+    """A used row always has a reset, so an unreadable one means a page change."""
+    monkeypatch.setattr("aigauge.providers.claude._unread_resets_logged", {})
+
+    def build(percent: int) -> None:
+        _build_snapshot(
+            {
+                "logged_out": False,
+                "session": {
+                    "percent": percent,
+                    "kind": "unknown",
+                    "reset_text": None,
+                    "raw": f"Current session Renews later {percent}%",
+                },
+                "weekly_all": {
+                    "percent": 0, "kind": "unknown", "reset_text": None, "raw": "This week 0%",
+                },
+                "title": "Settings - Claude",
+                "url": CLAUDE_USAGE_URL,
+                "body_text": "Your usage",
+            },
+        )
+
+    with caplog.at_level("WARNING", logger="aigauge.providers.claude"):
+        build(17)
+        build(18)
+
+    messages = [r.getMessage() for r in caplog.records if "without a reset time" in r.getMessage()]
+    assert len(messages) == 1
+    assert "key=session" in messages[0] and "Renews later 17%" in messages[0]

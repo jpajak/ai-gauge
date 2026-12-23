@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.10 - 2026-12-23
+
 ### Fixed
 
 - The Claude tile's Weekly and Fable rows show their reset time when Claude's usage page writes it as a date ("Dec 21, 5:00 PM") instead of a weekday, as it does right after the weekly reset.

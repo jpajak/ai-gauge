@@ -5,6 +5,7 @@
 ### Fixed
 
 - The Claude tile's Weekly and Fable rows show their reset time when Claude's usage page writes it as a date ("Dec 21, 5:00 PM") instead of a weekday, as it does right after the weekly reset.
+- The Claude tile's Session and Weekly rows show their reset times again; they went missing when Claude's usage page added a "2x" holiday badge to those rows.
 
 ## 0.8.9 - 2026-12-11
 

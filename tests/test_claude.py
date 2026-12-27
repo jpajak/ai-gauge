@@ -1,13 +1,35 @@
 from datetime import timedelta
 
 from aigauge.models import SnapshotStatus
-from aigauge.providers.claude import CLAUDE_USAGE_URL, _build_snapshot
+from aigauge.providers.claude import (
+    CLAUDE_SCRAPE_URL,
+    CLAUDE_USAGE_URL,
+    ClaudeProvider,
+    _build_snapshot,
+)
 from aigauge.webview.targets import VERIFY_TARGETS
 
 
-def test_claude_usage_route_matches_session_verification():
+def test_claude_scrape_loads_shell_before_opening_usage_menu():
     assert CLAUDE_USAGE_URL == "https://claude.ai/settings/usage"
-    assert VERIFY_TARGETS["claude"][0] == CLAUDE_USAGE_URL
+    assert CLAUDE_SCRAPE_URL == "https://claude.ai/new"
+    assert VERIFY_TARGETS["claude"][0] == CLAUDE_SCRAPE_URL
+
+
+def test_claude_provider_starts_with_the_plain_app_shell(monkeypatch):
+    captured = {}
+
+    class FakeRunner:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def run(self, on_done):
+            pass
+
+    monkeypatch.setattr("aigauge.providers.claude.ScrapeRunner", FakeRunner)
+    ClaudeProvider().refresh(lambda _snapshot: None)
+
+    assert captured["url"] == CLAUDE_SCRAPE_URL
 
 
 def test_claude_cloudflare_payload_is_auth_required():
@@ -169,6 +191,28 @@ def test_claude_new_session_keeps_weekly_usage_and_marks_idle_rows():
     ]
 
 
+def test_claude_usage_without_session_row_keeps_weekly_metric():
+    snapshot = _build_snapshot(
+        {
+            "logged_out": False,
+            "session": None,
+            "weekly_all": {
+                "percent": 21,
+                "kind": "used",
+                "reset_text": "Sunday 6:00 AM",
+            },
+            "title": "Claude",
+            "url": CLAUDE_USAGE_URL,
+            "body_text": "Your usage Ultra This week 21% used",
+        }
+    )
+
+    assert snapshot.status == SnapshotStatus.OK
+    assert [(metric.label, metric.percent_used) for metric in snapshot.metrics] == [
+        ("Weekly", 21.0),
+    ]
+
+
 def test_claude_weekly_cap_keeps_all_visible_usage_rows():
     snapshot = _build_snapshot(
         {
@@ -243,6 +287,83 @@ def test_claude_partial_render_payload_is_layout_error():
             "title": "Claude",
             "url": CLAUDE_USAGE_URL,
             "body_text": "New chat Search Chats Projects Recents",
+        }
+    )
+
+    assert snapshot.status == SnapshotStatus.ERROR
+    assert "layout may have changed" in (snapshot.error or "")
+
+
+def test_claude_redirect_to_new_without_usage_rows_is_not_success():
+    snapshot = _build_snapshot(
+        {
+            "logged_out": False,
+            "session": None,
+            "weekly_all": None,
+            "title": "New chat - Claude",
+            "url": "https://claude.ai/new",
+            "body_text": "New chat Search Chats Projects Recents",
+        }
+    )
+
+    assert snapshot.status == SnapshotStatus.ERROR
+    assert "layout may have changed" in (snapshot.error or "")
+
+
+def test_claude_error_snapshot_does_not_persist_page_text():
+    page_text = "private page text that must not appear in saved diagnostics"
+    snapshot = _build_snapshot(
+        {
+            "logged_out": False,
+            "session": None,
+            "weekly_all": None,
+            "title": "New session - Claude",
+            "url": "https://claude.ai/new",
+            "body_text": page_text,
+        }
+    )
+
+    assert snapshot.status == SnapshotStatus.ERROR
+    assert "body_text" not in snapshot.raw
+    assert page_text not in repr(snapshot.raw)
+
+
+def test_claude_empty_usage_snapshot_can_be_rebuilt_without_page_text():
+    snapshot = _build_snapshot(
+        {
+            "logged_out": False,
+            "session": None,
+            "weekly_all": None,
+            "title": "Claude",
+            "url": "https://claude.ai/settings/usage",
+            "body_text": (
+                "Plan usage limits Current session Resets when you next use this limit "
+                "All models Resets when you next use this limit"
+            ),
+        }
+    )
+
+    assert snapshot.status == SnapshotStatus.OK
+    assert "body_text" not in snapshot.raw
+    assert snapshot.raw["empty_usage_confirmed"] is True
+
+    rebuilt = _build_snapshot(snapshot.raw)
+    assert rebuilt.status == SnapshotStatus.OK
+    assert [(metric.label, metric.percent_used) for metric in rebuilt.metrics] == [
+        ("Session", 0.0),
+        ("Weekly", 0.0),
+    ]
+
+
+def test_claude_usage_header_without_idle_rows_is_not_zero_usage():
+    snapshot = _build_snapshot(
+        {
+            "logged_out": False,
+            "session": None,
+            "weekly_all": None,
+            "title": "New chat - Claude",
+            "url": CLAUDE_USAGE_URL,
+            "body_text": "New chat Your usage Current session This week",
         }
     )
 

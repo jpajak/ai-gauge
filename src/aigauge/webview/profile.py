@@ -11,6 +11,7 @@ from PyQt6.QtWebEngineCore import (
 )
 
 from ..config import Config, webview_profile_dir
+from ..providers.registry import account_family
 from .browser_identity import apply_browser_identity, detect_browser_identity
 from .session_cookies import SessionCookieWatcher
 
@@ -51,6 +52,19 @@ def _apply_signin_identity(provider: str, profile: QWebEngineProfile) -> str | N
     return identity.user_agent
 
 
+def _claude_user_agent() -> str:
+    """Match Claude's embedded UA to the Chromium version shipped by Qt."""
+    major = qWebEngineChromiumVersion().split(".", maxsplit=1)[0]
+    if not major.isdecimal():
+        log.info("Claude user agent kept fallback reason=invalid Chromium version")
+        return _REALISTIC_UA
+    return (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        f"Chrome/{major}.0.0.0 Safari/537.36"
+    )
+
+
 def get_profile(provider: str) -> QWebEngineProfile:
     """Return a per-provider persistent QWebEngineProfile.
 
@@ -69,7 +83,14 @@ def get_profile(provider: str) -> QWebEngineProfile:
     profile.setPersistentCookiesPolicy(
         QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
     )
-    user_agent = _REALISTIC_UA
+    # The embedded Chromium can move forward independently of this app's
+    # dependency pin. Claude's shell and API requests are sensitive to a stale
+    # browser identity, so keep this profile's UA aligned with its engine.
+    user_agent = (
+        _claude_user_agent()
+        if account_family(provider) == "claude"
+        else _REALISTIC_UA
+    )
     profile.setHttpUserAgent(user_agent)
     if provider in _SIGNIN_IDENTITY_PROVIDERS:
         user_agent = _apply_signin_identity(provider, profile) or user_agent

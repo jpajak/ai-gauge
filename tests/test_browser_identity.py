@@ -316,7 +316,7 @@ def test_get_profile_applies_the_identity_for_claude_api_only(
 
     assert fake_profiles == [("ai-gauge-claude_api", identity)]
     assert seen == ["ask"]
-    assert _user_agents(claude) == [profile_module._REALISTIC_UA]  # noqa: SLF001
+    assert _user_agents(claude) == [profile_module._claude_user_agent()]  # noqa: SLF001
     assert _user_agents(api)[0] == profile_module._REALISTIC_UA  # noqa: SLF001
     messages = [record.getMessage() for record in caplog.records]
     assert any(

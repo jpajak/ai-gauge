@@ -25,6 +25,14 @@ def page_diagnosis(
     body = str(payload.get("body_text") or "")
     page_text = f"{title} {body}".lower()
     url, has_query, has_fragment = _safe_url(payload.get("url"))
+    navigation = payload.get("navigation")
+    if not isinstance(navigation, dict):
+        navigation = {}
+
+    def safe_count(key: str) -> int:
+        value = navigation.get(key)
+        return max(0, min(value, 100)) if isinstance(value, int) else 0
+
     return {
         "url": url,
         "url_has_query": has_query,
@@ -69,6 +77,36 @@ def page_diagnosis(
                 "tasks",
             )
         ),
+        "navigation": {
+            key: safe_count(key)
+            for key in (
+                "controls",
+                "menuitems",
+                "usage",
+                "settings",
+                "usage_mentions",
+                "settings_mentions",
+                "billing_mentions",
+                "plan_mentions",
+                "help_mentions",
+                "dialogs",
+                "usage_markers",
+                "weekly_label_nodes",
+                "weekly_percent_nodes",
+                "weekly_row_nodes",
+                "session_row_nodes",
+                "open_shadow_roots",
+                "frames",
+                "accessible_frames",
+                "frame_text_chars",
+                "frame_has_this_week_text",
+                "frame_has_percent_text",
+                "has_this_week_text",
+                "has_current_session_text",
+                "account_hints",
+                "lower_left_menu_buttons",
+            )
+        },
     }
 
 
@@ -92,10 +130,13 @@ def log_page_diagnosis(
         f"connectivity={int(diagnosis['has_connectivity_text'])},"
         f"signed_in_shell={int(diagnosis['has_signed_in_shell_text'])}"
     )
+    navigation = diagnosis["navigation"]
+    nav_flags = ",".join(f"{key}={value}" for key, value in navigation.items())
     logger.log(
         level,
         "provider page diagnosis provider=%s classification=%s url=%s "
-        "url_query=%s url_fragment=%s title=%r logged_out=%s rows=%s flags=%s body_len=%s",
+        "url_query=%s url_fragment=%s title=%r logged_out=%s rows=%s flags=%s "
+        "nav=%s body_len=%s",
         provider,
         classification,
         diagnosis["url"],
@@ -105,5 +146,6 @@ def log_page_diagnosis(
         diagnosis["logged_out"],
         rows,
         flags,
+        nav_flags,
         diagnosis["body_len"],
     )

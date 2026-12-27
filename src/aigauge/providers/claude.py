@@ -23,6 +23,9 @@ from .diagnostics import log_page_diagnosis
 from .idle import idle_reset_state
 
 CLAUDE_USAGE_URL = "https://claude.ai/settings/usage"
+# Claude redirects the direct Usage URL to the app shell. Start at the shell
+# and open the visible Usage item in its account menu.
+CLAUDE_SCRAPE_URL = "https://claude.ai/new"
 _EXPECTED_ROWS = ("session", "weekly_all")
 log = logging.getLogger("aigauge.providers.claude")
 
@@ -81,6 +84,44 @@ EXTRACTOR_JS = r"""
 
   function norm(el) {
     return spacedText(el).replace(PACE_MARKER, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Claude's Usage panel can render inside an open shadow root or same-origin
+  // iframe. Walk those roots explicitly because document queries and body text
+  // stop at their host elements.
+  let cachedQueryRoots = null;
+
+  function queryRoots() {
+    if (cachedQueryRoots) return cachedQueryRoots;
+    const roots = [document];
+    for (let i = 0; i < roots.length; i++) {
+      const root = roots[i];
+      for (const host of Array.from(root.querySelectorAll('*'))) {
+        if (host.shadowRoot) roots.push(host.shadowRoot);
+        if (String(host.tagName || '').toUpperCase() === 'IFRAME') {
+          try {
+            if (host.contentDocument) roots.push(host.contentDocument);
+          } catch (_) {}
+        }
+      }
+    }
+    cachedQueryRoots = roots;
+    return roots;
+  }
+
+  function deepQueryAll(selector) {
+    const found = [];
+    for (const root of queryRoots()) {
+      found.push(...Array.from(root.querySelectorAll(selector)));
+    }
+    return found;
+  }
+
+  function deepText() {
+    const parts = queryRoots().map(root =>
+      root.body ? root.body.textContent || '' : root.textContent || ''
+    );
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
   }
 
   // The time in a reset caption, and only the time: "Resets at 1:00 PM",
@@ -235,7 +276,7 @@ EXTRACTOR_JS = r"""
   }
 
   function findRowByLabels(labels) {
-    const candidates = Array.from(document.querySelectorAll('div, section, li'));
+    const candidates = deepQueryAll('div, section, li, article, [role="row"]');
     let best = null;
     let bestScore = Infinity;
     for (const el of candidates) {
@@ -259,7 +300,7 @@ EXTRACTOR_JS = r"""
   // with the same label and the same reading; never from a page wrapper, where
   // the caption could belong to a different limit.
   function resetTimeBeside(labels, percent) {
-    for (const el of Array.from(document.querySelectorAll('div, section, li'))) {
+    for (const el of deepQueryAll('div, section, li, article, [role="row"]')) {
       if (el.getBoundingClientRect().height > 140) continue;
       const row = rowText(norm(el), labels);
       if (!row || lastPercent(row) !== percent) continue;
@@ -298,12 +339,12 @@ EXTRACTOR_JS = r"""
     };
   }
 
-  const bodyText = (document.body.textContent || '').replace(/\s+/g, ' ').trim();
+  const bodyText = deepText();
   const isLoggedOut =
     (location.hostname === 'claude.ai' &&
       (/^\/(?:login|logout)(?:\/|$)/.test(location.pathname) ||
         /^Sign in\s*[-–—]\s*Claude$/i.test(document.title))) ||
-    (!!document.querySelector('a[href*="/login"]') &&
+    (!!deepQueryAll('a[href*="/login"]').length &&
       !/Plan usage limits|Your usage/i.test(bodyText));
 
   const session = readRow(ROW_LABEL_GROUPS[0]);
@@ -319,7 +360,7 @@ EXTRACTOR_JS = r"""
   // <h2>Your usage</h2><span>Ultra</span> becomes 'Your usageUltra'.
   // Prefer the usage component's semantic marker when present, but retain
   // text matching for legacy layouts that do not expose that marker.
-  const usagePageVisible = !!document.querySelector('[data-usage-bars="usage_page"]') ||
+  const usagePageVisible = !!deepQueryAll('[data-usage-bars="usage_page"]').length ||
     /Your usage/i.test(bodyText);
   const emptySession = !session && !!weeklyAll && weeklyAll.percent === 0 &&
     weeklyAll.kind === 'used' && onUsageRoute() && usagePageVisible &&
@@ -333,13 +374,186 @@ EXTRACTOR_JS = r"""
       /settings\/usage/i.test(location.hash);
   }
 
+  function attr(el, name) {
+    return el && typeof el.getAttribute === 'function' ? (el.getAttribute(name) || '') : '';
+  }
+
+  function visible(el) {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && attr(el, 'aria-hidden') !== 'true';
+  }
+
+  function controlLabel(el) {
+    return (attr(el, 'aria-label') || attr(el, 'title') || norm(el))
+      .replace(/\s+/g, ' ').trim();
+  }
+
+  function controls() {
+    return deepQueryAll(
+      'button, [role="button"], [role="menuitem"], [role="tab"], a[href]'
+    ).filter(el => visible(el) && !el.disabled);
+  }
+
+  function exactMenuControl(pattern) {
+    const matches = controls().filter(el => pattern.test(controlLabel(el)));
+    if (matches.length === 1) return matches[0];
+    const menuItems = matches.filter(el => attr(el, 'role') === 'menuitem');
+    return menuItems.length === 1 ? menuItems[0] : null;
+  }
+
+  function activateControl(el) {
+    if (!el) return;
+    if (typeof el.dispatchEvent !== 'function' ||
+        typeof globalThis.MouseEvent !== 'function') {
+      if (typeof el.click === 'function') el.click();
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const init = {
+      bubbles: true, cancelable: true, composed: true, view: globalThis,
+      button: 0, buttons: 1,
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2,
+    };
+    try { el.focus({ preventScroll: true }); } catch (_) {}
+    if (typeof globalThis.PointerEvent === 'function') {
+      el.dispatchEvent(new globalThis.PointerEvent('pointerdown', Object.assign({}, init, {
+        pointerId: 1, pointerType: 'mouse', isPrimary: true,
+      })));
+    }
+    el.dispatchEvent(new globalThis.MouseEvent('mousedown', init));
+    if (typeof globalThis.PointerEvent === 'function') {
+      el.dispatchEvent(new globalThis.PointerEvent('pointerup', Object.assign({}, init, {
+        buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+      })));
+    }
+    el.dispatchEvent(new globalThis.MouseEvent(
+      'mouseup', Object.assign({}, init, { buttons: 0 })
+    ));
+    el.dispatchEvent(new globalThis.MouseEvent(
+      'click', Object.assign({}, init, { buttons: 0, detail: 1 })
+    ));
+  }
+
+  function accountMenuTrigger() {
+    const buttons = controls().filter(el => {
+      if (!/^(?:BUTTON|A)$/.test(String(el.tagName || '').toUpperCase()) &&
+          attr(el, 'role') !== 'button') return false;
+      return true;
+    });
+    const hinted = buttons.filter(el =>
+      /(?:account|profile|user[- ]?menu)/i.test(
+        [attr(el, 'aria-label'), attr(el, 'title'), attr(el, 'data-testid')].join(' ')
+      )
+    );
+    if (hinted.length === 1) return hinted[0];
+    if (hinted.length > 1) return null;
+
+    const lowerLeft = buttons.filter(el => {
+      if (attr(el, 'aria-haspopup') !== 'menu') return false;
+      const rect = el.getBoundingClientRect();
+      const viewportWidth = Number(globalThis.innerWidth) || 1280;
+      const viewportHeight = Number(globalThis.innerHeight) || 900;
+      return rect.left >= 0 && rect.left < viewportWidth * 0.3 &&
+        rect.bottom > viewportHeight * 0.75;
+    });
+    return lowerLeft.length === 1 ? lowerLeft[0] : null;
+  }
+
+  function navigationCounts() {
+    const visibleControls = controls();
+    const label = (el) => controlLabel(el);
+    const countLabels = (pattern) =>
+      visibleControls.filter(el => pattern.test(label(el))).length;
+    const rowElements = deepQueryAll(
+      'div, section, li, article, [role="row"]'
+    );
+    const weeklyLabelNodes = rowElements.filter(el => /\bthis week\b/i.test(norm(el)));
+    const weeklyRowNodes = rowElements.filter(el =>
+      !!rowText(norm(el), ROW_LABEL_GROUPS[1])
+    ).length;
+    const sessionRowNodes = rowElements.filter(el =>
+      !!rowText(norm(el), ROW_LABEL_GROUPS[0])
+    ).length;
+    const roots = queryRoots();
+    const openShadowRoots = roots.filter(root => root !== document && !root.body).length;
+    const frames = deepQueryAll('iframe');
+    const frameBodies = roots
+      .filter(root => root !== document && root.body)
+      .map(root => root.body.textContent || '');
+    const accessibleFrames = frameBodies.filter(text => !!text).length;
+    const lowerLeftMenuButtons = visibleControls.filter(el => {
+      const rect = el.getBoundingClientRect();
+      const viewportWidth = Number(globalThis.innerWidth) || 1280;
+      const viewportHeight = Number(globalThis.innerHeight) || 900;
+      return attr(el, 'aria-haspopup') === 'menu' &&
+        rect.left >= 0 && rect.left < viewportWidth * 0.3 &&
+        rect.bottom > viewportHeight * 0.75;
+    });
+    return {
+      controls: visibleControls.length,
+      menuitems: visibleControls.filter(el => attr(el, 'role') === 'menuitem').length,
+      usage: visibleControls.filter(el => /^Usage(?:\s+\d+(?:\.\d+)?\s*%)?$/i.test(label(el))).length,
+      settings: visibleControls.filter(el => /^Settings(?:\s*\([^)]*\))?$/i.test(label(el))).length,
+      usage_mentions: countLabels(/\busage\b/i),
+      settings_mentions: countLabels(/\bsettings?\b/i),
+      billing_mentions: countLabels(/\b(?:billing|subscription)\b/i),
+      plan_mentions: countLabels(/\bplan\b/i),
+      help_mentions: countLabels(/\b(?:help|support)\b/i),
+      dialogs: deepQueryAll('[role="dialog"], [aria-modal="true"]').length,
+      usage_markers: deepQueryAll('[data-usage-bars="usage_page"]').length,
+      weekly_label_nodes: weeklyLabelNodes.length,
+      weekly_percent_nodes: weeklyLabelNodes.filter(el =>
+        /\d+(?:\.\d+)?\s*%/.test(norm(el))
+      ).length,
+      weekly_row_nodes: weeklyRowNodes,
+      session_row_nodes: sessionRowNodes,
+      open_shadow_roots: openShadowRoots,
+      frames: frames.length,
+      accessible_frames: accessibleFrames,
+      frame_text_chars: frameBodies.reduce((total, text) => total + text.length, 0),
+      frame_has_this_week_text: Number(frameBodies.some(text => /\bthis week\b/i.test(text))),
+      frame_has_percent_text: Number(frameBodies.some(text => /\d+(?:\.\d+)?\s*%/.test(text))),
+      has_this_week_text: Number(/\bthis week\b/i.test(bodyText)),
+      has_current_session_text: Number(/\bcurrent session\b/i.test(bodyText)),
+      account_hints: visibleControls.filter(el =>
+        /(?:account|profile|user[- ]?menu)/i.test(
+          [attr(el, 'aria-label'), attr(el, 'title'), attr(el, 'data-testid')].join(' ')
+        )
+      ).length,
+      lower_left_menu_buttons: lowerLeftMenuButtons.length,
+    };
+  }
+
+  const navigation = navigationCounts();
+
   function ensureUsageRoute() {
-    if (onUsageRoute()) return null;
+    if (onUsageRoute() || (session && weeklyAll)) return null;
     if (location.hostname !== 'claude.ai') return null;
-    if (session && weeklyAll) return null;
     if (/Plan usage limits|Your usage/i.test(bodyText) && /Current session/i.test(bodyText)) return null;
-    location.href = '/settings/usage';
-    return 'opened usage page';
+
+    const usage = exactMenuControl(/\bUsage\b/i);
+    if (usage && !globalThis.__aigaugeClaudeUsageClicked) {
+      globalThis.__aigaugeClaudeUsageClicked = true;
+      activateControl(usage);
+      return 'opened usage dialog';
+    }
+
+    if (globalThis.__aigaugeClaudeMenuOpened) {
+      const settings = exactMenuControl(/\bSettings?\b/i);
+      if (settings && !globalThis.__aigaugeClaudeSettingsClicked) {
+        globalThis.__aigaugeClaudeSettingsClicked = true;
+        activateControl(settings);
+        return 'opened settings';
+      }
+      return null;
+    }
+
+    const trigger = accountMenuTrigger();
+    if (!trigger) return null;
+    globalThis.__aigaugeClaudeMenuOpened = true;
+    activateControl(trigger);
+    return 'opened account menu';
   }
 
   const routeReason = !isLoggedOut ? ensureUsageRoute() : null;
@@ -354,18 +568,21 @@ EXTRACTOR_JS = r"""
       url: location.href,
       title: document.title,
       body_text: bodyText.slice(0, 8000),
+      navigation,
     };
   }
 
   // The current Claude UI opens usage as a shell/dialog route. Percent text
-  // elsewhere in the shell is not enough; wait for the Session/Weekly rows
-  // or for the explicit idle-zero usage panel before handing data to Python.
+  // elsewhere in the shell is not enough. Newer plans can omit Current session,
+  // so a valid weekly row plus a confirmed Usage panel is ready on its own.
   const usagePanelSignals = /Plan usage limits|Your usage|Current session|All models|This week/i.test(bodyText);
   const idleUsagePanel = /Plan usage limits|Your usage/i.test(bodyText) &&
     /Current session/i.test(bodyText) &&
     /All models|This week/i.test(bodyText) &&
     !/%/.test(bodyText);
-  const requiredRowsReady = !!sessionResult && !!weeklyAll;
+  const requiredRowsReady = !!weeklyAll && (
+    !!sessionResult || (onUsageRoute() && usagePageVisible)
+  );
   if (!isLoggedOut && (onUsageRoute() || usagePanelSignals) && !requiredRowsReady && !idleUsagePanel) {
     return {
       __retry_after_ms: 1200,
@@ -377,6 +594,7 @@ EXTRACTOR_JS = r"""
       url: location.href,
       title: document.title,
       body_text: bodyText.slice(0, 8000),
+      navigation,
     };
   }
 
@@ -387,7 +605,11 @@ EXTRACTOR_JS = r"""
   // that one expand: Pro accounts have no Fable row at all.
   if (!isLoggedOut && onUsageRoute() && requiredRowsReady && !weeklyFable) {
     const toggle = document.querySelector('button[data-testid="pace-week-toggle"]') ||
-      Array.from(document.querySelectorAll('button[aria-expanded="false"]')).find(
+      deepQueryAll('button[data-testid="pace-week-toggle"]').find(
+        b => typeof b.getAttribute === 'function' &&
+          b.getAttribute('data-testid') === 'pace-week-toggle'
+      ) ||
+      deepQueryAll('button[aria-expanded="false"]').find(
         b => typeof b.getAttribute === 'function' && /^This week\W*$/i.test(norm(b))
       );
     if (toggle && typeof toggle.getAttribute === 'function' &&
@@ -405,6 +627,7 @@ EXTRACTOR_JS = r"""
         url: location.href,
         title: document.title,
         body_text: bodyText.slice(0, 8000),
+      navigation,
       };
     }
   }
@@ -417,6 +640,7 @@ EXTRACTOR_JS = r"""
     url: location.href,
     title: document.title,
     body_text: bodyText.slice(0, 8000),
+    navigation,
   };
 })();
 """
@@ -447,10 +671,18 @@ def _is_claude_usage_url(url: str) -> bool:
     parsed = urlparse(url)
     if parsed.netloc and parsed.netloc != "claude.ai":
         return False
-    return parsed.path == "/settings/usage" or "settings/usage" in parsed.fragment
+    return (
+        parsed.path in ("/new", "/settings/usage")
+        or "settings/usage" in parsed.fragment
+    )
 
 
 def _looks_like_empty_signed_in_usage(payload: dict[str, Any]) -> bool:
+    # Snapshot.raw is persisted and may be used to rebuild metrics after a
+    # setting changes. Keep this derived bit so an intentionally empty page
+    # remains distinguishable after its page text has been discarded.
+    if payload.get("empty_usage_confirmed") is True:
+        return True
     if not _is_claude_usage_url(str(payload.get("url") or "")):
         return False
     title = str(payload.get("title") or "").strip()
@@ -466,7 +698,24 @@ def _looks_like_empty_signed_in_usage(payload: dict[str, Any]) -> bool:
     # a layout change — not idle.
     if "%" in body:
         return False
+    # A visible heading can arrive before either usage row hydrates. Require
+    # the explicit copy Claude uses for a genuinely unused limit before
+    # synthesizing zero rows from this fallback.
+    if re.search(
+        r"resets\s+when\s+you\s+next\s+use\s+this\s+limit|"
+        r"starts\s+(?:when|with)\b|you\s+haven['’]t\s+used\b.*\byet\b",
+        body,
+        re.IGNORECASE,
+    ) is None:
+        return False
     return True
+
+
+def _snapshot_raw(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep the small extractor result; never persist full Claude page text."""
+    raw = {key: value for key, value in payload.items() if key != "body_text"}
+    raw["empty_usage_confirmed"] = _looks_like_empty_signed_in_usage(payload)
+    return raw
 
 
 def _is_logged_out_payload(payload: dict[str, Any]) -> bool:
@@ -503,7 +752,7 @@ def _build_snapshot(
             provider=account_id,
             status=SnapshotStatus.AUTH_REQUIRED,
             error="Not signed in to Claude.",
-            raw=payload,
+            raw=_snapshot_raw(payload),
         )
     if _is_load_failed_payload(payload):
         log_page_diagnosis(
@@ -518,7 +767,7 @@ def _build_snapshot(
             provider=account_id,
             status=SnapshotStatus.ERROR,
             error="Claude page load failed. Check your connection and try again.",
-            raw=payload,
+            raw=_snapshot_raw(payload),
         )
     if is_security_verification_page(payload):
         log_page_diagnosis(
@@ -532,7 +781,7 @@ def _build_snapshot(
             provider=account_id,
             status=SnapshotStatus.AUTH_REQUIRED,
             error="Claude security verification required. Click Connect and complete the browser check.",
-            raw=payload,
+            raw=_snapshot_raw(payload),
         )
 
     rows = (
@@ -604,14 +853,14 @@ def _build_snapshot(
                 provider=account_id,
                 status=SnapshotStatus.ERROR,
                 error="Could not read usage from page (layout may have changed).",
-                raw=payload,
+                raw=_snapshot_raw(payload),
             )
 
     return UsageSnapshot(
         provider=account_id,
         status=SnapshotStatus.OK,
         metrics=metrics,
-        raw=payload,
+        raw=_snapshot_raw(payload),
     )
 
 
@@ -640,7 +889,7 @@ class ClaudeProvider(Provider):
 
         self._runner = ScrapeRunner(
             account_id=self._account_id,
-            url=CLAUDE_USAGE_URL,
+            url=CLAUDE_SCRAPE_URL,
             extractor_js=EXTRACTOR_JS,
             build=_build,
             log=log,

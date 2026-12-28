@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Claude refreshes now open Usage through the account menu with an embedded browser identity that matches its Chromium engine. Claude's weekly reading is retained when the current plan omits the Session row, and a Usage heading without rendered rows is not reported as zero.
+- Claude refreshes now open Usage through the account menu. Claude's weekly reading is retained when the current plan omits the Session row, and a Usage heading without rendered rows is not reported as zero.
 
 ## 0.8.10 - 2026-12-23
 

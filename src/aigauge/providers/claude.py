@@ -86,9 +86,8 @@ EXTRACTOR_JS = r"""
     return spacedText(el).replace(PACE_MARKER, ' ').replace(/\s+/g, ' ').trim();
   }
 
-  // Claude's Usage panel can render inside an open shadow root or same-origin
-  // iframe. Walk those roots explicitly because document queries and body text
-  // stop at their host elements.
+  // Claude renders its account controls and Usage panel inside an open shadow
+  // root, which ordinary document queries do not cross.
   let cachedQueryRoots = null;
 
   function queryRoots() {
@@ -98,11 +97,6 @@ EXTRACTOR_JS = r"""
       const root = roots[i];
       for (const host of Array.from(root.querySelectorAll('*'))) {
         if (host.shadowRoot) roots.push(host.shadowRoot);
-        if (String(host.tagName || '').toUpperCase() === 'IFRAME') {
-          try {
-            if (host.contentDocument) roots.push(host.contentDocument);
-          } catch (_) {}
-        }
       }
     }
     cachedQueryRoots = roots;
@@ -276,7 +270,7 @@ EXTRACTOR_JS = r"""
   }
 
   function findRowByLabels(labels) {
-    const candidates = deepQueryAll('div, section, li, article, [role="row"]');
+    const candidates = deepQueryAll('div, section, li');
     let best = null;
     let bestScore = Infinity;
     for (const el of candidates) {
@@ -300,7 +294,7 @@ EXTRACTOR_JS = r"""
   // with the same label and the same reading; never from a page wrapper, where
   // the caption could belong to a different limit.
   function resetTimeBeside(labels, percent) {
-    for (const el of deepQueryAll('div, section, li, article, [role="row"]')) {
+    for (const el of deepQueryAll('div, section, li')) {
       if (el.getBoundingClientRect().height > 140) continue;
       const row = rowText(norm(el), labels);
       if (!row || lastPercent(row) !== percent) continue;
@@ -446,86 +440,8 @@ EXTRACTOR_JS = r"""
         [attr(el, 'aria-label'), attr(el, 'title'), attr(el, 'data-testid')].join(' ')
       )
     );
-    if (hinted.length === 1) return hinted[0];
-    if (hinted.length > 1) return null;
-
-    const lowerLeft = buttons.filter(el => {
-      if (attr(el, 'aria-haspopup') !== 'menu') return false;
-      const rect = el.getBoundingClientRect();
-      const viewportWidth = Number(globalThis.innerWidth) || 1280;
-      const viewportHeight = Number(globalThis.innerHeight) || 900;
-      return rect.left >= 0 && rect.left < viewportWidth * 0.3 &&
-        rect.bottom > viewportHeight * 0.75;
-    });
-    return lowerLeft.length === 1 ? lowerLeft[0] : null;
+    return hinted.length === 1 ? hinted[0] : null;
   }
-
-  function navigationCounts() {
-    const visibleControls = controls();
-    const label = (el) => controlLabel(el);
-    const countLabels = (pattern) =>
-      visibleControls.filter(el => pattern.test(label(el))).length;
-    const rowElements = deepQueryAll(
-      'div, section, li, article, [role="row"]'
-    );
-    const weeklyLabelNodes = rowElements.filter(el => /\bthis week\b/i.test(norm(el)));
-    const weeklyRowNodes = rowElements.filter(el =>
-      !!rowText(norm(el), ROW_LABEL_GROUPS[1])
-    ).length;
-    const sessionRowNodes = rowElements.filter(el =>
-      !!rowText(norm(el), ROW_LABEL_GROUPS[0])
-    ).length;
-    const roots = queryRoots();
-    const openShadowRoots = roots.filter(root => root !== document && !root.body).length;
-    const frames = deepQueryAll('iframe');
-    const frameBodies = roots
-      .filter(root => root !== document && root.body)
-      .map(root => root.body.textContent || '');
-    const accessibleFrames = frameBodies.filter(text => !!text).length;
-    const lowerLeftMenuButtons = visibleControls.filter(el => {
-      const rect = el.getBoundingClientRect();
-      const viewportWidth = Number(globalThis.innerWidth) || 1280;
-      const viewportHeight = Number(globalThis.innerHeight) || 900;
-      return attr(el, 'aria-haspopup') === 'menu' &&
-        rect.left >= 0 && rect.left < viewportWidth * 0.3 &&
-        rect.bottom > viewportHeight * 0.75;
-    });
-    return {
-      controls: visibleControls.length,
-      menuitems: visibleControls.filter(el => attr(el, 'role') === 'menuitem').length,
-      usage: visibleControls.filter(el => /^Usage(?:\s+\d+(?:\.\d+)?\s*%)?$/i.test(label(el))).length,
-      settings: visibleControls.filter(el => /^Settings(?:\s*\([^)]*\))?$/i.test(label(el))).length,
-      usage_mentions: countLabels(/\busage\b/i),
-      settings_mentions: countLabels(/\bsettings?\b/i),
-      billing_mentions: countLabels(/\b(?:billing|subscription)\b/i),
-      plan_mentions: countLabels(/\bplan\b/i),
-      help_mentions: countLabels(/\b(?:help|support)\b/i),
-      dialogs: deepQueryAll('[role="dialog"], [aria-modal="true"]').length,
-      usage_markers: deepQueryAll('[data-usage-bars="usage_page"]').length,
-      weekly_label_nodes: weeklyLabelNodes.length,
-      weekly_percent_nodes: weeklyLabelNodes.filter(el =>
-        /\d+(?:\.\d+)?\s*%/.test(norm(el))
-      ).length,
-      weekly_row_nodes: weeklyRowNodes,
-      session_row_nodes: sessionRowNodes,
-      open_shadow_roots: openShadowRoots,
-      frames: frames.length,
-      accessible_frames: accessibleFrames,
-      frame_text_chars: frameBodies.reduce((total, text) => total + text.length, 0),
-      frame_has_this_week_text: Number(frameBodies.some(text => /\bthis week\b/i.test(text))),
-      frame_has_percent_text: Number(frameBodies.some(text => /\d+(?:\.\d+)?\s*%/.test(text))),
-      has_this_week_text: Number(/\bthis week\b/i.test(bodyText)),
-      has_current_session_text: Number(/\bcurrent session\b/i.test(bodyText)),
-      account_hints: visibleControls.filter(el =>
-        /(?:account|profile|user[- ]?menu)/i.test(
-          [attr(el, 'aria-label'), attr(el, 'title'), attr(el, 'data-testid')].join(' ')
-        )
-      ).length,
-      lower_left_menu_buttons: lowerLeftMenuButtons.length,
-    };
-  }
-
-  const navigation = navigationCounts();
 
   function ensureUsageRoute() {
     if (onUsageRoute() || (session && weeklyAll)) return null;
@@ -539,15 +455,7 @@ EXTRACTOR_JS = r"""
       return 'opened usage dialog';
     }
 
-    if (globalThis.__aigaugeClaudeMenuOpened) {
-      const settings = exactMenuControl(/\bSettings?\b/i);
-      if (settings && !globalThis.__aigaugeClaudeSettingsClicked) {
-        globalThis.__aigaugeClaudeSettingsClicked = true;
-        activateControl(settings);
-        return 'opened settings';
-      }
-      return null;
-    }
+    if (globalThis.__aigaugeClaudeMenuOpened) return null;
 
     const trigger = accountMenuTrigger();
     if (!trigger) return null;
@@ -568,7 +476,6 @@ EXTRACTOR_JS = r"""
       url: location.href,
       title: document.title,
       body_text: bodyText.slice(0, 8000),
-      navigation,
     };
   }
 
@@ -594,7 +501,6 @@ EXTRACTOR_JS = r"""
       url: location.href,
       title: document.title,
       body_text: bodyText.slice(0, 8000),
-      navigation,
     };
   }
 
@@ -627,7 +533,6 @@ EXTRACTOR_JS = r"""
         url: location.href,
         title: document.title,
         body_text: bodyText.slice(0, 8000),
-      navigation,
       };
     }
   }
@@ -640,7 +545,6 @@ EXTRACTOR_JS = r"""
     url: location.href,
     title: document.title,
     body_text: bodyText.slice(0, 8000),
-    navigation,
   };
 })();
 """

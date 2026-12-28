@@ -409,7 +409,7 @@ def test_legacy_idle_panel_without_percentages_reports_zero_rows(tmp_path):
     }
 
 
-def test_new_page_opens_account_menu_before_usage_dialog(tmp_path):
+def test_new_page_opens_accessible_account_menu(tmp_path):
     harness = tmp_path / "harness.js"
     script = tmp_path / "extractor.js"
     nodes = tmp_path / "nodes.json"
@@ -421,7 +421,7 @@ def test_new_page_opens_account_menu_before_usage_dialog(tmp_path):
             """const rowQuerySelectorAll = document.querySelectorAll;
 const accountButton = {
   tagName: 'BUTTON', disabled: false,
-  getAttribute: (name) => name === 'aria-haspopup' ? 'menu' : '',
+  getAttribute: (name) => name === 'aria-label' ? 'Account menu' : '',
   getBoundingClientRect: () => ({ left: 12, bottom: 880, width: 220, height: 40 }),
   click: () => { globalThis.accountButtonClicked = true; },
 };
@@ -440,96 +440,6 @@ const result = eval(""",
     ))
     assert result["__retry_reason"] == "opened account menu"
     assert result["url"] == "https://claude.ai/new"
-
-
-def test_app_shell_opens_account_menu_when_usage_is_not_visible(tmp_path):
-    harness = tmp_path / "harness.js"
-    script = tmp_path / "extractor.js"
-    nodes = tmp_path / "nodes.json"
-    harness.write_text(
-        HARNESS.replace("https://claude.ai/settings/usage", "https://claude.ai/new")
-        .replace("pathname: '/settings/usage'", "pathname: '/new'")
-        .replace(
-            "const result = eval(",
-            """const rowQuerySelectorAll = document.querySelectorAll;
-let menuOpen = false;
-const accountButton = {
-  tagName: 'BUTTON', disabled: false,
-  getAttribute: (name) => name === 'aria-haspopup' ? 'menu' : '',
-  getBoundingClientRect: () => ({ left: 12, bottom: 880, width: 220, height: 40 }),
-  click: () => { menuOpen = true; },
-};
-const usageItem = {
-  tagName: 'BUTTON', textContent: 'Usage 24%', disabled: false,
-  getAttribute: (name) => name === 'role' ? 'menuitem' : '',
-  getBoundingClientRect: () => ({ left: 20, bottom: 380, width: 180, height: 40 }),
-  click: () => { globalThis.usageItemClicked = true; },
-};
-document.querySelectorAll = (selector) => {
-  if (selector.startsWith('button,')) return menuOpen ? [usageItem] : [accountButton];
-  return rowQuerySelectorAll(selector);
-};
-const result = eval(""",
-        ),
-        encoding="utf-8",
-    )
-    script.write_text(EXTRACTOR_JS, encoding="utf-8")
-    nodes.write_text(json.dumps([("New chat Projects Recents", 900)]), encoding="utf-8")
-    result = json.loads(subprocess.check_output(
-        ["node", str(harness), str(nodes), str(script)],
-        text=True,
-        encoding="utf-8",
-    ))
-
-    assert result["__retry_reason"] == "opened account menu"
-
-
-def test_unique_accessible_account_control_wins_over_other_menu_button(tmp_path):
-    harness = tmp_path / "harness.js"
-    script = tmp_path / "extractor.js"
-    nodes = tmp_path / "nodes.json"
-    harness.write_text(
-        HARNESS.replace("https://claude.ai/settings/usage", "https://claude.ai/new")
-        .replace("pathname: '/settings/usage'", "pathname: '/new'")
-        .replace(
-            "const result = eval(",
-            """const rowQuerySelectorAll = document.querySelectorAll;
-const bottomLeftMenu = {
-  tagName: 'BUTTON', disabled: false,
-  getAttribute: (name) => name === 'aria-haspopup' ? 'menu' : '',
-  getBoundingClientRect: () => ({ left: 12, bottom: 880, width: 220, height: 40 }),
-  click: () => { globalThis.bottomLeftClicked = true; },
-};
-const labelledAccountMenu = {
-  tagName: 'BUTTON', disabled: false,
-  getAttribute: (name) => name === 'aria-label' ? 'Account menu' : '',
-  getBoundingClientRect: () => ({ left: 800, bottom: 40, width: 40, height: 40 }),
-  click: () => { globalThis.labelledAccountClicked = true; },
-};
-document.querySelectorAll = (selector) =>
-  selector.startsWith('button,') ? [bottomLeftMenu, labelledAccountMenu] : rowQuerySelectorAll(selector);
-const result = eval(""",
-        ),
-        encoding="utf-8",
-    )
-    harness.write_text(
-        harness.read_text(encoding="utf-8").replace(
-            "process.stdout.write(JSON.stringify(result));",
-            "result.selected = globalThis.labelledAccountClicked ? 'labelled' : 'bottom-left';\n"
-            "process.stdout.write(JSON.stringify(result));",
-        ),
-        encoding="utf-8",
-    )
-    script.write_text(EXTRACTOR_JS, encoding="utf-8")
-    nodes.write_text(json.dumps([("New chat Projects Recents", 900)]), encoding="utf-8")
-    result = json.loads(subprocess.check_output(
-        ["node", str(harness), str(nodes), str(script)],
-        text=True,
-        encoding="utf-8",
-    ))
-
-    assert result["__retry_reason"] == "opened account menu"
-    assert result["selected"] == "labelled"
 
 
 def test_visible_usage_item_opens_dialog_without_hash_navigation(tmp_path):
@@ -636,7 +546,7 @@ const shadowRoot = {
   textContent: %s,
   querySelectorAll: (selector) => {
     if (selector === '*') return [wrapper, session, weekly, marker, dialog];
-    if (selector.includes('article')) return [wrapper, session, weekly];
+    if (selector.includes('div')) return [wrapper, session, weekly];
     if (selector.includes('data-usage-bars')) return [marker];
     if (selector.includes('aria-modal')) return [dialog];
     return [];
@@ -668,8 +578,6 @@ process.stdout.write(JSON.stringify(result));
     ))
 
     assert percents(result) == {"session": 12, "weekly_all": 77, "weekly_fable": None}
-    assert result["navigation"]["open_shadow_roots"] == 1
-    assert result["navigation"]["has_this_week_text"] == 1
 
 
 def test_november_2026_ultra_empty_usage_without_session_row(tmp_path):

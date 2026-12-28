@@ -26,9 +26,15 @@ def _run_target_js(tmp_path, provider: str, state: dict) -> bool:
         """
 const fs = require('fs');
 const state = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const shadowHost = state.shadowText ? {
+  shadowRoot: {
+    textContent: state.shadowText,
+    querySelectorAll: () => [],
+  },
+} : null;
 global.document = {
   body: {innerText: state.body}, title: state.title,
-  querySelectorAll: () => [],
+  querySelectorAll: selector => selector === '*' && shadowHost ? [shadowHost] : [],
 };
 global.location = state.location;
 const result = eval(fs.readFileSync(process.argv[3], 'utf8'));
@@ -95,6 +101,27 @@ def test_claude_verification_accepts_authenticated_home_shell(tmp_path):
     }
 
     assert _run_target_js(tmp_path, "claude", state)
+
+
+def test_claude_verification_accepts_home_shell_inside_open_shadow_root(tmp_path):
+    state = {
+        "body": "",
+        "shadowText": "Home Code New Projects Artifacts Scheduled Chats and tasks",
+        "title": "New chat - Claude",
+        "location": {"hostname": "claude.ai", "pathname": "/new", "hash": ""},
+    }
+
+    assert _run_target_js(tmp_path, "claude", state)
+
+
+def test_claude_verification_rejects_empty_new_page_with_claude_title(tmp_path):
+    state = {
+        "body": "",
+        "title": "Claude",
+        "location": {"hostname": "claude.ai", "pathname": "/new", "hash": ""},
+    }
+
+    assert not _run_target_js(tmp_path, "claude", state)
 
 
 def test_claude_verification_rejects_login_ui_on_authenticated_route(tmp_path):

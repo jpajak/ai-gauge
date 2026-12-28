@@ -12,10 +12,23 @@ from __future__ import annotations
 # either redirects to /login or shows an interstitial.
 VERIFY_TARGETS = {
     "claude": (
-        "https://claude.ai/settings/usage",
+        "https://claude.ai/new",
         r"""(() => {
-          const text = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim();
-          const usageVisible = /Plan usage limits|Current session|All models/i.test(text);
+          const roots = [document];
+          for (let i = 0; i < roots.length; i++) {
+            const root = roots[i];
+            if (typeof root.querySelectorAll !== 'function') continue;
+            for (const host of Array.from(root.querySelectorAll('*'))) {
+              if (host.shadowRoot) roots.push(host.shadowRoot);
+            }
+          }
+          const text = roots.map(root => {
+            const body = root.body;
+            return body
+              ? body.innerText || body.textContent || ''
+              : root.innerText || root.textContent || '';
+          }).join(' ').replace(/\s+/g, ' ').trim();
+          const usageVisible = /Plan usage limits|Your usage|Current session|All models|This week/i.test(text);
           const loginVisible = /Log in to Claude|Sign in to Claude|Create an account/i.test(text);
           const appShellVisible = /How can I help you today\?/i.test(text) ||
             (/\bNew\b/i.test(text) && /\bProjects\b/i.test(text) &&
@@ -24,10 +37,8 @@ VERIFY_TARGETS = {
             location.pathname === '/settings/usage' ||
             /settings\/usage/i.test(location.hash);
           const onClaude = location.hostname === 'claude.ai';
-          const claudeTitle = /(?:^|[-–—]\s*)Claude$/i.test(document.title.trim());
-          const claudeShell = (appShellVisible || claudeTitle) &&
-            authenticatedRoute && !/\/login(?:\/|$)/i.test(location.pathname);
-          return onClaude && !loginVisible && (usageVisible || claudeShell);
+          return onClaude && authenticatedRoute && !loginVisible &&
+            (usageVisible || appShellVisible);
         })()""",
     ),
     "codex": (

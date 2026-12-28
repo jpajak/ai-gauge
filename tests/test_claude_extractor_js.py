@@ -409,13 +409,26 @@ def test_legacy_idle_panel_without_percentages_reports_zero_rows(tmp_path):
     }
 
 
-def test_legacy_new_page_redirects_to_direct_usage_route(tmp_path):
+def test_new_page_opens_accessible_account_menu(tmp_path):
     harness = tmp_path / "harness.js"
     script = tmp_path / "extractor.js"
     nodes = tmp_path / "nodes.json"
     harness.write_text(
         HARNESS.replace("https://claude.ai/settings/usage", "https://claude.ai/new")
-        .replace("pathname: '/settings/usage'", "pathname: '/new'"),
+        .replace("pathname: '/settings/usage'", "pathname: '/new'")
+        .replace(
+            "const result = eval(",
+            """const rowQuerySelectorAll = document.querySelectorAll;
+const accountButton = {
+  tagName: 'BUTTON', disabled: false,
+  getAttribute: (name) => name === 'aria-label' ? 'Account menu' : '',
+  getBoundingClientRect: () => ({ left: 12, bottom: 880, width: 220, height: 40 }),
+  click: () => { globalThis.accountButtonClicked = true; },
+};
+document.querySelectorAll = (selector) =>
+  selector.startsWith('button,') ? [accountButton] : rowQuerySelectorAll(selector);
+const result = eval(""",
+        ),
         encoding="utf-8",
     )
     script.write_text(EXTRACTOR_JS, encoding="utf-8")
@@ -425,8 +438,146 @@ def test_legacy_new_page_redirects_to_direct_usage_route(tmp_path):
         text=True,
         encoding="utf-8",
     ))
-    assert result["__retry_reason"] == "opened usage page"
-    assert result["url"] == "/settings/usage"
+    assert result["__retry_reason"] == "opened account menu"
+    assert result["url"] == "https://claude.ai/new"
+
+
+def test_visible_usage_item_opens_dialog_without_hash_navigation(tmp_path):
+    harness = tmp_path / "harness.js"
+    script = tmp_path / "extractor.js"
+    nodes = tmp_path / "nodes.json"
+    harness.write_text(
+        HARNESS.replace("https://claude.ai/settings/usage", "https://claude.ai/new")
+        .replace("pathname: '/settings/usage'", "pathname: '/new'")
+        .replace(
+            "const result = eval(",
+            """const rowQuerySelectorAll = document.querySelectorAll;
+globalThis.eventTypes = [];
+globalThis.MouseEvent = function(type) { this.type = type; };
+globalThis.PointerEvent = function(type) { this.type = type; };
+const usageItem = {
+  tagName: 'BUTTON', textContent: 'Manage Usage', disabled: false,
+  getAttribute: (name) => name === 'role' ? 'menuitem' : '',
+  getBoundingClientRect: () => ({ left: 20, bottom: 380, width: 180, height: 40 }),
+  focus: () => {},
+  dispatchEvent: (event) => {
+    globalThis.eventTypes.push(event.type);
+    if (event.type === 'click') globalThis.usageItemClicked = true;
+    return true;
+  },
+  click: () => { throw new Error('native event path should be used'); },
+};
+document.querySelectorAll = (selector) =>
+  selector.startsWith('button,') ? [usageItem] : rowQuerySelectorAll(selector);
+const result = eval(""",
+        ),
+        encoding="utf-8",
+    )
+    harness.write_text(
+        harness.read_text(encoding="utf-8").replace(
+            "process.stdout.write(JSON.stringify(result));",
+            "result.activation_events = globalThis.eventTypes;\n"
+            "process.stdout.write(JSON.stringify(result));",
+        ),
+        encoding="utf-8",
+    )
+    script.write_text(EXTRACTOR_JS, encoding="utf-8")
+    nodes.write_text(json.dumps([("New chat Projects Recents", 900)]), encoding="utf-8")
+    result = json.loads(subprocess.check_output(
+        ["node", str(harness), str(nodes), str(script)],
+        text=True,
+        encoding="utf-8",
+    ))
+
+    assert result["__retry_reason"] == "opened usage dialog"
+    assert result["url"] == "https://claude.ai/new"
+    assert result["activation_events"] == [
+        "pointerdown", "mousedown", "pointerup", "mouseup", "click",
+    ]
+
+
+def test_usage_dialog_route_extracts_ready_rows(tmp_path):
+    harness = tmp_path / "harness.js"
+    script = tmp_path / "extractor.js"
+    nodes = tmp_path / "nodes.json"
+    harness.write_text(
+        HARNESS.replace(
+            "https://claude.ai/settings/usage",
+            "https://claude.ai/new#settings/usage",
+        )
+        .replace("pathname: '/settings/usage'", "pathname: '/new'")
+        .replace("hash: '',", "hash: '#settings/usage',"),
+        encoding="utf-8",
+    )
+    script.write_text(EXTRACTOR_JS, encoding="utf-8")
+    nodes.write_text(
+        json.dumps([
+            (f"Plan usage limits {SESSION} {ALL_MODELS}", 900),
+            (SESSION, 60),
+            (ALL_MODELS, 60),
+        ]),
+        encoding="utf-8",
+    )
+    result = json.loads(subprocess.check_output(
+        ["node", str(harness), str(nodes), str(script)],
+        text=True,
+        encoding="utf-8",
+    ))
+
+    assert percents(result) == {"session": 18, "weekly_all": 2, "weekly_fable": None}
+    assert result["url"] == "https://claude.ai/new#settings/usage"
+    assert "__retry_after_ms" not in result
+
+
+def test_usage_rows_inside_open_shadow_root_are_extracted(tmp_path):
+    harness = tmp_path / "shadow_harness.js"
+    script = tmp_path / "extractor.js"
+    session = "Current session Resets in 2 hr 10 min 12% used"
+    weekly = "This week Resets Monday 6:00 PM 77% used"
+    wrapper_text = f"Plan usage limits {session} {weekly}"
+    harness.write_text(
+        """const fs = require('fs');
+const session = {textContent: %s, getBoundingClientRect: () => ({height: 60})};
+const weekly = {textContent: %s, getBoundingClientRect: () => ({height: 60})};
+const wrapper = {textContent: %s, getBoundingClientRect: () => ({height: 900})};
+const marker = {getBoundingClientRect: () => ({height: 1})};
+const dialog = {getBoundingClientRect: () => ({height: 1})};
+const shadowRoot = {
+  textContent: %s,
+  querySelectorAll: (selector) => {
+    if (selector === '*') return [wrapper, session, weekly, marker, dialog];
+    if (selector.includes('div')) return [wrapper, session, weekly];
+    if (selector.includes('data-usage-bars')) return [marker];
+    if (selector.includes('aria-modal')) return [dialog];
+    return [];
+  },
+};
+const host = {shadowRoot};
+global.document = {
+  body: {textContent: 'New chat Projects Recents'},
+  title: 'Claude',
+  querySelectorAll: (selector) => selector === '*' ? [host] : [],
+  querySelector: () => null,
+};
+global.location = {
+  href: 'https://claude.ai/new#settings/usage',
+  pathname: '/new', hash: '#settings/usage', hostname: 'claude.ai',
+};
+const result = eval(fs.readFileSync(process.argv[2], 'utf8'));
+process.stdout.write(JSON.stringify(result));
+""" % tuple(json.dumps(value) for value in (
+            session, weekly, wrapper_text, wrapper_text,
+        )),
+        encoding="utf-8",
+    )
+    script.write_text(EXTRACTOR_JS, encoding="utf-8")
+    result = json.loads(subprocess.check_output(
+        ["node", str(harness), str(script)],
+        text=True,
+        encoding="utf-8",
+    ))
+
+    assert percents(result) == {"session": 12, "weekly_all": 77, "weekly_fable": None}
 
 
 def test_november_2026_ultra_empty_usage_without_session_row(tmp_path):
@@ -455,11 +606,13 @@ def test_ultra_empty_message_does_not_mask_missing_weekly_row(tmp_path):
 
 
 def test_ultra_empty_message_does_not_override_nonzero_weekly_usage(tmp_path):
-    """Only an actual 0% weekly row is enough to infer a zero session."""
+    """A nonzero weekly row remains valid when no session row is present."""
     weekly = "This week Resets Sunday 6:00 AM 21% used"
     text = "Your usage Ultra No usage yet. 100% of your weekly limit is available. " + weekly
     result = run_extractor(tmp_path, [(text, 800), (weekly, 75)])
-    assert result["__retry_reason"] == "usage dialog not ready"
+    assert result["session"] is None
+    assert result["weekly_all"]["percent"] == 21
+    assert "__retry_after_ms" not in result
 
 
 
@@ -509,6 +662,18 @@ def test_ultra_empty_usage_semantic_marker(tmp_path):
     assert "__retry_after_ms" not in result
     assert result["session"]["percent"] == 0
     assert result["weekly_all"]["percent"] == 0
+
+
+def test_usage_panel_with_weekly_row_but_no_session_row_is_ready(tmp_path):
+    weekly = "This week Resets Sunday 6:00 AM 21% used"
+    result = run_extractor(tmp_path, [
+        (f"Your usage Ultra {weekly}", 800),
+        (weekly, 75),
+    ])
+
+    assert result["session"] is None
+    assert result["weekly_all"]["percent"] == 21
+    assert "__retry_after_ms" not in result
 
 
 # Live Max-account page, 2026-11-11: the Fable row hides inside a collapsed

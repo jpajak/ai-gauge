@@ -40,3 +40,35 @@ def test_get_profile_requests_english_pages(monkeypatch):
     assert len(languages) == 1
     assert languages[0].startswith("en-US")
     assert profile_module.get_profile("codex") is profile
+
+
+def test_claude_profile_user_agent_matches_embedded_chromium_major(monkeypatch):
+    monkeypatch.setattr(profile_module, "QWebEngineProfile", FakeProfile)
+    monkeypatch.setattr(profile_module, "_profiles", {})
+    monkeypatch.setattr(profile_module, "_cookie_watchers", {})
+    monkeypatch.setattr(
+        profile_module, "qWebEngineChromiumVersion", lambda: "140.0.7339.264"
+    )
+
+    profile = profile_module.get_profile("claude-secondary")
+
+    user_agent = next(
+        args[0] for attr, args in profile.calls if attr == "setHttpUserAgent"
+    )
+    assert "Chrome/140.0.0.0" in user_agent
+
+
+def test_other_provider_keeps_existing_user_agent(monkeypatch):
+    monkeypatch.setattr(profile_module, "QWebEngineProfile", FakeProfile)
+    monkeypatch.setattr(profile_module, "_profiles", {})
+    monkeypatch.setattr(profile_module, "_cookie_watchers", {})
+    monkeypatch.setattr(
+        profile_module, "qWebEngineChromiumVersion", lambda: "140.0.7339.264"
+    )
+
+    profile = profile_module.get_profile("codex")
+
+    user_agent = next(
+        args[0] for attr, args in profile.calls if attr == "setHttpUserAgent"
+    )
+    assert user_agent == profile_module._REALISTIC_UA  # noqa: SLF001
